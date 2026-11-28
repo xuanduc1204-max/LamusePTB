@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>LamusePTB</title>
+  <meta name="description" content="LamusePTB – Lên lịch job, chấm công, tính lương và quản lý lịch thuê Lamuse Photobooth">
+  <meta name="theme-color" content="#5a3a1c">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="LamusePTB">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <img src="icon-192.png" alt="" class="logo">
+    <div class="brand">
+      <div class="brand-name">LamusePTB</div>
+      <div class="brand-sub" id="pageTitle">Lịch job</div>
+    </div>
+    <button class="icon-btn" id="btnSettings" aria-label="Cài đặt">⚙︎</button>
+  </header>
+
+  <main id="view" class="view"></main>
+
+  <nav class="tabbar">
+    <a href="#jobs" data-tab="jobs"><span>📅</span>Lịch job</a>
+    <a href="#bookings" data-tab="bookings"><span>📝</span>Lịch thuê</a>
+    <a href="#timesheet" data-tab="timesheet"><span>⏱</span>Chấm công</a>
+    <a href="#payroll" data-tab="payroll"><span>💰</span>Lương</a>
+    <a href="#staff" data-tab="staff"><span>👥</span>Nhân viên</a>
+  </nav>
+
+  <div id="sheet" class="sheet hidden" role="dialog" aria-modal="true">
+    <div class="sheet-backdrop" data-close></div>
+    <div class="sheet-panel">
+      <div class="sheet-head">
+        <h2 id="sheetTitle"></h2>
+        <button class="icon-btn" data-close aria-label="Đóng">✕</button>
+      </div>
+      <div id="sheetBody" class="sheet-body"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="firebase-config.js"></script>
+  <script src="app.js"></script>
+  <script type="module" src="cloud.js"></script>
+</body>
+</html>

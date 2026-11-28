@@ -1,0 +1,1168 @@
+/* LamusePTB – app quản lý job Photobooth (PWA, chạy offline, không cần cài app khác)
+ * Mã nguồn mở – MIT License
+ */
+'use strict';
+
+/* ============ Tiện ích ============ */
+const STORE_KEY = 'lamuseptb.v1';
+// Chế độ trực tuyến: bật khi firebase-config.js có apiKey
+const CLOUD = !!(window.LAMUSE_FIREBASE && window.LAMUSE_FIREBASE.apiKey);
+// Phiên đăng nhập (chế độ offline: luôn là chủ/quản lý)
+const session = { role: 'admin', staffId: '', email: '', name: '', uid: '', owner: !CLOUD };
+const isAdmin = () => session.role === 'admin';
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pad = n => String(n).padStart(2, '0');
+const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const today = () => ymd(new Date());
+const parseYmd = s => { const [y, m, d] = String(s).split('-').map(Number); return new Date(y, (m || 1) - 1, d || 1); };
+const WD = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
+const fmtDate = s => { if (!s) return ''; const d = parseYmd(s); return `${WD[d.getDay()]}, ${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`; };
+const fmtDM = s => { if (!s) return ''; const d = parseYmd(s); return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}`; };
+const money = n => Math.round(Number(n) || 0).toLocaleString('vi-VN') + 'đ';
+const num = v => { const n = parseFloat(String(v ?? '').replace(',', '.')); return isFinite(n) ? n : 0; };
+const moneyIn = v => Number(String(v ?? '').replace(/[^\d-]/g, '')) || 0;
+const moneyFmt = v => { const n = moneyIn(v); return n ? n.toLocaleString('vi-VN') : ''; };
+const toMin = t => { if (!t) return null; const [h, m] = String(t).split(':').map(Number); return isFinite(h) ? h * 60 + (m || 0) : null; };
+const round2 = n => Math.round(n * 100) / 100;
+const hoursBetween = (a, b) => { const x = toMin(a), y = toMin(b); if (x == null || y == null) return 0; let d = y - x; if (d < 0) d += 1440; return round2(d / 60); };
+const addHours = (t, h) => { const x = toMin(t); if (x == null) return ''; const m = ((Math.round(x + num(h) * 60) % 1440) + 1440) % 1440; return `${pad(Math.floor(m / 60))}:${pad(m % 60)}`; };
+const fmtH = h => String(round2(num(h))).replace('.', ',') + 'h';
+const byDate = (a, b) => (a.date + (a.shootStart || a.shootTime || '')).localeCompare(b.date + (b.shootStart || b.shootTime || ''));
+const norm = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').toLowerCase().trim();
+const monthStart = (d = new Date()) => ymd(new Date(d.getFullYear(), d.getMonth(), 1));
+const monthEnd = (d = new Date()) => ymd(new Date(d.getFullYear(), d.getMonth() + 1, 0));
+const inRange = (d, from, to) => (!from || d >= from) && (!to || d <= to);
+const telLink = p => p ? `<a class="link" href="tel:${esc(p.replace(/\s/g, ''))}">${esc(p)}</a>` : '<span class="muted">chưa có SĐT</span>';
+const mapLink = loc => loc ? `<a class="link" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(loc)}">${esc(loc)}</a>` : '';
+
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.classList.remove('hidden');
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.add('hidden'), 2400);
+}
+function download(name, content, type) {
+  const blob = content instanceof Blob ? content : new Blob([content], { type });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+async function shareText(text, title = 'LamusePTB') {
+  if (navigator.share) { try { await navigator.share({ title, text }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+  try { await navigator.clipboard.writeText(text); toast('Đã sao chép – dán vào Zalo/Messenger'); }
+  catch { prompt('Sao chép nội dung:', text); }
+}
+
+/* ============ Dữ liệu ============ */
+const SERVICES = ['Photobooth', 'Móc khóa', 'Video Guestbooth', 'Phụ kiện / thêm'];
+const DEFAULT_PACKAGES = [
+  { service: 'Photobooth', name: 'Gói 1 tiếng', hours: 1, price: 2000000, desc: '2 NV take, phụ kiện, hệ thống ánh sáng' },
+  { service: 'Photobooth', name: 'Gói 2 tiếng', hours: 2, price: 3000000, desc: '2 NV take, phụ kiện, ánh sáng, sổ lưu giữ kỉ niệm' },
+  { service: 'Photobooth', name: 'Gói 3 tiếng', hours: 3, price: 4500000, desc: '2 NV take, phụ kiện, ánh sáng, sổ lưu giữ kỉ niệm' },
+  { service: 'Photobooth', name: 'Gói 4 tiếng', hours: 4, price: 5800000, desc: '2 NV take, phụ kiện, ánh sáng, sổ lưu giữ kỉ niệm' },
+  { service: 'Photobooth', name: 'Gói 1 ngày (8 tiếng)', hours: 8, price: 10000000, desc: '2 NV take, phụ kiện, ánh sáng, sổ kỉ niệm, background' },
+  { service: 'Móc khóa', name: 'Basic – 80 móc', hours: 2, price: 1500000, desc: '2 tiếng, 80 móc khóa' },
+  { service: 'Móc khóa', name: 'Basic – 150 móc', hours: 2, price: 2000000, desc: '2 tiếng, 150 móc khóa' },
+  { service: 'Móc khóa', name: 'Creative – 80 móc + charm', hours: 2, price: 2800000, desc: '2 tiếng, 80 móc + 1 charm' },
+  { service: 'Móc khóa', name: 'Creative – 150 móc + charm', hours: 2, price: 4500000, desc: '2 tiếng, 150 móc + 1 charm' },
+  { service: 'Móc khóa', name: 'Premium – 80 móc + dây da', hours: 2, price: 2800000, desc: '2 tiếng, 80 móc + dây da' },
+  { service: 'Móc khóa', name: 'Premium – 150 móc + dây da', hours: 2, price: 4500000, desc: '2 tiếng, 150 móc + dây da' },
+  { service: 'Video Guestbooth', name: 'Video 2 tiếng', hours: 2, price: 2500000, desc: '+500k edit video trực tiếp' },
+  { service: 'Video Guestbooth', name: 'Video 3 tiếng', hours: 3, price: 3300000, desc: '+500k edit video trực tiếp' },
+  { service: 'Video Guestbooth', name: 'Video 4 tiếng', hours: 4, price: 4000000, desc: '+500k edit video trực tiếp' },
+  { service: 'Phụ kiện / thêm', name: 'Thuê background (1 buổi)', hours: 0, price: 500000, desc: '500k / 1 background / 1 buổi' },
+  { service: 'Phụ kiện / thêm', name: 'Edit video trực tiếp', hours: 0, price: 500000, desc: 'Thêm cho gói Video Guestbooth' },
+];
+const DEFAULT_STAFF = ['Tài', 'Hưng', 'Bình', 'Bẹp', 'Quỳnh', 'Quân', 'Trường', 'Nhi', 'Phanvy'];
+const EVENT_TYPES = ['Cưới', 'Sinh nhật', 'Sự kiện', 'Thôi nôi', 'Kỷ yếu', 'Khác'];
+const BK_STATUS = {
+  hold: { t: 'Giữ lịch', c: 'warn' },
+  deposit: { t: 'Đã cọc', c: 'info' },
+  done: { t: 'Hoàn thành', c: 'ok' },
+  cancel: { t: 'Huỷ', c: 'bad' },
+};
+const ADJ_TYPES = { bonus: 'Thưởng / phụ cấp', deduct: 'Phạt / trừ', advance: 'Tạm ứng' };
+
+function defaults() {
+  return {
+    version: 1,
+    settings: { bizName: 'Lamuse Photobooth', phone: '', address: '', travelRate: 25000, workRate: 50000, defaultTravel: 1 },
+    packages: DEFAULT_PACKAGES.map(p => ({ id: uid(), ...p })),
+    staff: DEFAULT_STAFF.map(n => ({ id: uid(), name: n, phone: '', note: '', active: true })),
+    bookings: [], jobs: [], timesheets: [], adjustments: [], payments: [],
+  };
+}
+function emptyDb() {
+  return { version: 1, settings: { ...defaults().settings }, packages: [], staff: [], bookings: [], jobs: [], timesheets: [], adjustments: [], payments: [] };
+}
+function load() {
+  if (CLOUD) return emptyDb(); // dữ liệu sẽ được tải từ máy chủ
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    if (!raw) return defaults();
+    const d = JSON.parse(raw); const def = defaults();
+    for (const k of Object.keys(def)) if (d[k] == null) d[k] = def[k];
+    d.settings = { ...def.settings, ...d.settings };
+    return d;
+  } catch (e) { console.error(e); return defaults(); }
+}
+let db = load();
+function save() {
+  if (CLOUD) { window.LPTB_cloud?.save(db); return; }
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(db)); }
+  catch (e) { alert('Không lưu được dữ liệu: ' + e.message); }
+}
+const staffById = id => db.staff.find(s => s.id === id);
+const staffName = id => staffById(id)?.name || '(đã xoá)';
+const pkgById = id => db.packages.find(p => p.id === id);
+const bookingTotal = b => moneyIn(b.price) + moneyIn(b.extra) - moneyIn(b.discount);
+const tsPay = t => num(t.travelHours) * db.settings.travelRate + num(t.workHours) * db.settings.workRate;
+const adjSign = a => (a.type === 'bonus' ? 1 : -1) * moneyIn(a.amount);
+
+/* ============ Trạng thái giao diện ============ */
+const ui = {
+  calMonth: today().slice(0, 7), selDay: today(), jobsMode: 'cal',
+  bkFilter: 'upcoming', bkSearch: '',
+  tsFrom: monthStart(), tsTo: monthEnd(), tsStaff: '',
+  payFrom: monthStart(), payTo: monthEnd(),
+};
+
+/* ============ Sheet (cửa sổ dưới) ============ */
+function openSheet(title, html, onMount) {
+  $('#sheetTitle').textContent = title;
+  $('#sheetBody').innerHTML = html;
+  $('#sheet').classList.remove('hidden');
+  document.body.style.overflow = 'hidden';
+  $('#sheetBody').scrollTop = 0;
+  onMount && onMount($('#sheetBody'));
+  $$('input[data-money]', $('#sheetBody')).forEach(bindMoney);
+}
+function closeSheet() {
+  $('#sheet').classList.add('hidden'); document.body.style.overflow = '';
+  document.body.classList.remove('printing-sheet');
+}
+function bindMoney(inp) {
+  inp.value = moneyFmt(inp.value);
+  inp.addEventListener('input', () => {
+    const pos = inp.value.length - inp.selectionStart;
+    inp.value = moneyFmt(inp.value);
+    const p = Math.max(0, inp.value.length - pos); inp.setSelectionRange(p, p);
+  });
+}
+const formData = f => { const fd = new FormData(f); const o = Object.fromEntries(fd); o._all = k => fd.getAll(k); return o; };
+
+/* ============ Router ============ */
+const TITLES = { jobs: 'Lịch chạy job', bookings: 'Lịch thuê photobooth', timesheet: 'Chấm công', payroll: 'Tính lương & kế toán', staff: 'Nhân viên', settings: 'Cài đặt' };
+function route() {
+  let tab = (location.hash || '#jobs').slice(1).split('?')[0];
+  if (!isAdmin() && tab === 'bookings') tab = 'jobs';
+  if (!VIEWS[tab]) tab = 'jobs';
+  const fn = VIEWS[tab];
+  $$('.tabbar a').forEach(a => a.classList.toggle('active', a.dataset.tab === tab));
+  $('#pageTitle').textContent = TITLES[tab] || TITLES.jobs;
+  $('#view').innerHTML = fn();
+  VIEW_MOUNT[tab]?.();
+}
+function rerender() { route(); }
+window.addEventListener('hashchange', () => { if (document.body.classList.contains('gate')) return; route(); window.scrollTo(0, 0); });
+
+/* ============ VIEW: Lịch job ============ */
+function jobStaffLine(j) {
+  return (j.staffIds || []).map(id => { const s = staffById(id); return s ? `${esc(s.name)} (${telLink(s.phone)})` : ''; }).filter(Boolean).join(', ') || '<span class="chip warn">Chưa xếp NV</span>';
+}
+function jobHasTs(j) { return db.timesheets.some(t => t.jobId === j.id); }
+function jobCard(j) {
+  const d = parseYmd(j.date);
+  const bk = j.bookingId ? db.bookings.find(b => b.id === j.bookingId) : null;
+  return `<div class="card">
+    <div class="list-item">
+      <div class="date-badge"><div class="w">${WD[d.getDay()]}</div><div class="d">${pad(d.getDate())}</div><div class="m">Th${d.getMonth() + 1}</div></div>
+      <div class="grow">
+        <div class="row between"><h3>${esc(j.customer || 'Job')}</h3>${jobHasTs(j) ? '<span class="chip ok">Đã chấm công</span>' : (j.date <= today() ? '<span class="chip warn">Chưa chấm công</span>' : '')}</div>
+        <div class="small">📍 ${mapLink(j.location) || '<span class="muted">chưa có địa điểm</span>'}</div>
+        <div class="small">📸 Chụp: <b>${esc(j.shootStart || '--:--')} – ${esc(j.shootEnd || '--:--')}</b> · Gói ${fmtH(j.packageHours)}</div>
+        <div class="small">🚗 Xuất phát: <b>${esc(j.departTime || '--:--')}</b> · Di chuyển + setup ${fmtH(j.travelHours)}</div>
+        <div class="small">👥 ${jobStaffLine(j)}</div>
+        ${bk ? `<div class="small muted">🧾 ${esc(bk.packageName || '')} · ${esc(bk.eventType || '')}</div>` : ''}
+        ${j.note ? `<div class="small muted">📝 ${esc(j.note)}</div>` : ''}
+        <div class="btns mt">
+          ${isAdmin() ? `<button class="btn sm light" data-act="editJob" data-id="${j.id}">Sửa</button>` : ''}
+          ${isAdmin() || (j.staffIds || []).includes(session.staffId) ? `<button class="btn sm light" data-act="tsFromJob" data-id="${j.id}">⏱ Chấm công</button>` : ''}
+          <button class="btn sm light" data-act="shareJob" data-id="${j.id}">↗ Gửi nhóm</button>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+function bookingMini(b) {
+  return `<div class="card" style="border-left:4px solid #d39b3a">
+    <div class="row between"><h3>${esc(b.customer)}</h3><span class="chip ${BK_STATUS[b.status]?.c}">${BK_STATUS[b.status]?.t}</span></div>
+    <div class="small">🧾 ${esc(b.packageName || '')} · ${esc(b.eventType || '')} · ${esc(b.shootTime || '')}</div>
+    <div class="small">📍 ${mapLink(b.location)}</div>
+    <div class="btns mt"><button class="btn sm" data-act="jobFromBooking" data-id="${b.id}">+ Tạo job từ lịch thuê</button></div>
+  </div>`;
+}
+const VIEWS = {};
+const VIEW_MOUNT = {};
+
+VIEWS.jobs = () => {
+  const seg = `<div class="seg mb"><button data-act="jobsMode" data-v="cal" class="${ui.jobsMode === 'cal' ? 'on' : ''}">Lịch tháng</button><button data-act="jobsMode" data-v="list" class="${ui.jobsMode === 'list' ? 'on' : ''}">Danh sách sắp tới</button></div>`;
+  if (ui.jobsMode === 'list') {
+    const list = db.jobs.filter(j => j.date >= today()).sort(byDate);
+    return pendingUsersCard() + seg + (list.length ? list.map(jobCard).join('') : emptyBox('📅', 'Chưa có job sắp tới', isAdmin() ? 'Bấm + để lên lịch job' : '')) + (isAdmin() ? fab('newJob') : '');
+  }
+  const [y, m] = ui.calMonth.split('-').map(Number);
+  const first = new Date(y, m - 1, 1);
+  const startOffset = (first.getDay() + 6) % 7; // Thứ 2 đầu tuần
+  const start = new Date(y, m - 1, 1 - startOffset);
+  const jobsByDay = {}, bkByDay = {};
+  db.jobs.forEach(j => (jobsByDay[j.date] = (jobsByDay[j.date] || 0) + 1));
+  db.bookings.filter(b => b.status !== 'cancel' && !db.jobs.some(j => j.bookingId === b.id)).forEach(b => (bkByDay[b.date] = (bkByDay[b.date] || 0) + 1));
+  let cells = '';
+  for (let i = 0; i < 42; i++) {
+    const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+    const k = ymd(d);
+    const dots = '<span class="dot"></span>'.repeat(Math.min(jobsByDay[k] || 0, 4)) + '<span class="dot b"></span>'.repeat(Math.min(bkByDay[k] || 0, 3));
+    cells += `<div class="cal-day ${d.getMonth() !== m - 1 ? 'other' : ''} ${k === today() ? 'today' : ''} ${k === ui.selDay ? 'sel' : ''}" data-act="selDay" data-d="${k}">${d.getDate()}<div class="cal-dots">${dots}</div></div>`;
+    if (i >= 34 && d.getMonth() !== m - 1 && (i + 1) % 7 === 0) break;
+  }
+  const dayJobs = db.jobs.filter(j => j.date === ui.selDay).sort(byDate);
+  const dayBk = db.bookings.filter(b => b.date === ui.selDay && b.status !== 'cancel' && !db.jobs.some(j => j.bookingId === b.id));
+  const monthName = first.toLocaleDateString('vi-VN', { month: 'long', year: 'numeric' });
+  return pendingUsersCard() + seg + `<div class="card">
+      <div class="cal-head">
+        <button class="btn sm ghost" data-act="calNav" data-v="-1">‹</button>
+        <h2>${esc(monthName)}</h2>
+        <button class="btn sm ghost" data-act="calNav" data-v="1">›</button>
+      </div>
+      <div class="cal-grid">${['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'].map(x => `<div class="cal-dow">${x}</div>`).join('')}${cells}</div>
+      <div class="legend"><span><span class="dot"></span>Job đã lên lịch</span><span><span class="dot b"></span>Lịch thuê chưa có job</span></div>
+    </div>
+    <div class="section-title"><h2>${fmtDate(ui.selDay)}</h2>${isAdmin() ? '<button class="btn sm" data-act="newJob">+ Job</button>' : ''}</div>
+    ${dayJobs.map(jobCard).join('')}${dayBk.map(bookingMini).join('')}
+    ${!dayJobs.length && !dayBk.length ? emptyBox('☕', 'Ngày trống lịch', '') : ''}
+    ${isAdmin() ? fab('newJob') : ''}`;
+};
+function pendingUsersCard() {
+  if (!CLOUD || !isAdmin()) return '';
+  const p = (window.LPTB_cloud?.users || []).filter(u => u.status === 'pending');
+  if (!p.length) return '';
+  return `<div class="card" style="border-color:#ffe0b2;background:#fffaf2">
+    <div class="row between"><b>🔔 ${p.length} người đang chờ bạn duyệt</b><a class="btn sm" href="#settings">Duyệt</a></div>
+    <div class="small muted">${p.map(u => esc(u.name || u.email)).join(', ')}</div></div>`;
+}
+const fab = act => `<button class="fab" data-act="${act}" aria-label="Thêm">+</button>`;
+const emptyBox = (icon, t, s) => `<div class="empty"><div class="big">${icon}</div><div class="bold">${esc(t)}</div><div class="small">${esc(s)}</div></div>`;
+
+function staffChecks(selected = [], date = '', exceptJobId = '') {
+  const busy = new Set(db.jobs.filter(j => j.date === date && j.id !== exceptJobId).flatMap(j => j.staffIds || []));
+  const list = db.staff.filter(s => s.active || selected.includes(s.id));
+  return `<div class="checks">${list.map(s => `<label><input type="checkbox" name="staffIds" value="${s.id}" ${selected.includes(s.id) ? 'checked' : ''}>
+    <span>${esc(s.name)}${busy.has(s.id) ? ' <span class="chip warn">có job</span>' : ''}<br><span class="tiny muted">${esc(s.phone || '')}</span></span></label>`).join('')}</div>`;
+}
+function jobForm(id, preset = {}) {
+  const j = id ? { ...db.jobs.find(x => x.id === id) } : {
+    date: ui.selDay || today(), customer: '', location: '', departTime: '', travelHours: db.settings.defaultTravel,
+    shootStart: '', packageHours: 2, shootEnd: '', staffIds: [], note: '', bookingId: '', ...preset,
+  };
+  const bks = db.bookings.filter(b => b.status !== 'cancel' && (b.date >= today() || b.id === j.bookingId)).sort(byDate);
+  const html = `<form class="form" id="f">
+    <label>Lấy thông tin từ lịch thuê (tuỳ chọn)</label>
+    <select name="bookingId"><option value="">— Không liên kết —</option>${bks.map(b => `<option value="${b.id}" ${b.id === j.bookingId ? 'selected' : ''}>${fmtDM(b.date)} · ${esc(b.customer)} · ${esc(b.packageName || '')}</option>`).join('')}</select>
+    <div class="two">
+      <div><label>Ngày *</label><input type="date" name="date" required value="${esc(j.date)}"></div>
+      <div><label>Khách / tên job</label><input name="customer" value="${esc(j.customer)}" placeholder="VD: Cưới Hoài Phương"></div>
+    </div>
+    <label>Địa điểm *</label><input name="location" required value="${esc(j.location)}" placeholder="VD: Sảnh Giao tế T2">
+    <div class="two">
+      <div><label>Giờ xuất phát (di chuyển)</label><input type="time" name="departTime" value="${esc(j.departTime)}"></div>
+      <div><label>Di chuyển + setup (giờ)</label><input type="number" step="0.25" min="0" inputmode="decimal" name="travelHours" value="${esc(j.travelHours)}"></div>
+    </div>
+    <div class="three">
+      <div><label>Giờ chụp</label><input type="time" name="shootStart" value="${esc(j.shootStart)}"></div>
+      <div><label>Gói khách book (giờ)</label><input type="number" step="0.5" min="0" inputmode="decimal" name="packageHours" value="${esc(j.packageHours)}"></div>
+      <div><label>Kết thúc</label><input type="time" name="shootEnd" value="${esc(j.shootEnd)}"></div>
+    </div>
+    <label>Nhân viên đi làm</label><div id="staffBox">${staffChecks(j.staffIds, j.date, id)}</div>
+    <label>Ghi chú (đồ mang theo, liên hệ...)</label><textarea name="note">${esc(j.note)}</textarea>
+    <div class="calc" id="calc"></div>
+    <div class="form-actions">
+      ${id ? `<button type="button" class="btn danger" data-act="delJob" data-id="${id}">Xoá</button>` : ''}
+      <button class="btn" type="submit">Lưu job</button>
+    </div>
+  </form>`;
+  openSheet(id ? 'Sửa job' : 'Lên lịch job mới', html, body => {
+    const f = $('#f', body);
+    const calc = () => {
+      const o = formData(f); const n = o._all('staffIds').length;
+      const work = hoursBetween(o.shootStart, o.shootEnd) || num(o.packageHours);
+      const per = num(o.travelHours) * db.settings.travelRate + work * db.settings.workRate;
+      $('#calc', body).innerHTML = `Dự kiến lương / người: <b>${fmtH(o.travelHours)}</b> × ${money(db.settings.travelRate)} + <b>${fmtH(work)}</b> × ${money(db.settings.workRate)} = <b>${money(per)}</b><br>Tổng ${n} NV: <b class="money">${money(per * n)}</b>`;
+    };
+    const setEnd = () => { if (f.shootStart.value) f.shootEnd.value = addHours(f.shootStart.value, f.packageHours.value); calc(); };
+    f.shootStart.addEventListener('change', setEnd);
+    f.packageHours.addEventListener('input', setEnd);
+    f.date.addEventListener('change', () => { const sel = formData(f)._all('staffIds'); $('#staffBox', body).innerHTML = staffChecks(sel, f.date.value, id); });
+    f.bookingId.addEventListener('change', () => {
+      const b = db.bookings.find(x => x.id === f.bookingId.value); if (!b) return;
+      f.date.value = b.date; f.customer.value = `${b.eventType ? b.eventType + ' ' : ''}${b.customer}`; f.location.value = b.location || '';
+      f.shootStart.value = b.shootTime || ''; f.packageHours.value = b.hours || 0; setEnd();
+      $('#staffBox', body).innerHTML = staffChecks(formData(f)._all('staffIds'), b.date, id);
+    });
+    f.addEventListener('input', calc); f.addEventListener('change', calc); calc();
+    f.onsubmit = e => {
+      e.preventDefault();
+      const o = formData(f);
+      const data = {
+        date: o.date, customer: o.customer.trim(), location: o.location.trim(), departTime: o.departTime,
+        travelHours: num(o.travelHours), shootStart: o.shootStart, packageHours: num(o.packageHours),
+        shootEnd: o.shootEnd || addHours(o.shootStart, o.packageHours), staffIds: o._all('staffIds'), note: o.note.trim(), bookingId: o.bookingId,
+      };
+      if (id) Object.assign(db.jobs.find(x => x.id === id), data);
+      else db.jobs.push({ id: uid(), createdAt: Date.now(), ...data });
+      if (data.bookingId) { const b = db.bookings.find(x => x.id === data.bookingId); if (b && b.status === 'hold') b.status = 'deposit'; }
+      save(); closeSheet(); ui.selDay = data.date; ui.calMonth = data.date.slice(0, 7); rerender(); toast('Đã lưu job');
+    };
+  });
+}
+function jobText(j) {
+  const staff = (j.staffIds || []).map(id => { const s = staffById(id); return s ? `${s.name}${s.phone ? ' – ' + s.phone : ''}` : ''; }).filter(Boolean);
+  return `📸 JOB ${db.settings.bizName.toUpperCase()}
+🗓 ${fmtDate(j.date)}
+👰 ${j.customer || ''}
+📍 ${j.location || ''}
+🚗 Xuất phát: ${j.departTime || '--:--'} (di chuyển + setup ${fmtH(j.travelHours)})
+⏰ Giờ chụp: ${j.shootStart || '--:--'} – ${j.shootEnd || '--:--'} (gói ${fmtH(j.packageHours)})
+👥 Nhân viên:
+${staff.map(s => '  • ' + s).join('\n') || '  (chưa xếp)'}${j.note ? '\n📝 ' + j.note : ''}`;
+}
+
+/* ============ VIEW: Lịch thuê ============ */
+VIEWS.bookings = () => {
+  const q = norm(ui.bkSearch);
+  let list = db.bookings.slice();
+  if (ui.bkFilter === 'upcoming') list = list.filter(b => b.date >= today() && b.status !== 'cancel');
+  if (ui.bkFilter === 'past') list = list.filter(b => b.date < today());
+  if (ui.bkFilter === 'debt') list = list.filter(b => b.status !== 'cancel' && bookingTotal(b) - moneyIn(b.deposit) - moneyIn(b.paid) > 0 && b.date < today());
+  if (q) list = list.filter(b => norm([b.customer, b.phone, b.location, b.packageName, b.note].join(' ')).includes(q));
+  list.sort(byDate); if (ui.bkFilter !== 'upcoming') list.reverse();
+  const upcoming = db.bookings.filter(b => b.date >= today() && b.status !== 'cancel');
+  const segBtn = (v, t) => `<button data-act="bkFilter" data-v="${v}" class="${ui.bkFilter === v ? 'on' : ''}">${t}</button>`;
+  return `<div class="stats">
+      <div class="stat"><div class="k">Lịch sắp tới</div><div class="v">${upcoming.length}</div></div>
+      <div class="stat"><div class="k">Doanh thu sắp tới</div><div class="v money">${money(upcoming.reduce((s, b) => s + bookingTotal(b), 0))}</div></div>
+    </div>
+    <div class="seg mb">${segBtn('upcoming', 'Sắp tới')}${segBtn('past', 'Đã qua')}${segBtn('debt', 'Còn nợ')}${segBtn('all', 'Tất cả')}</div>
+    <input class="search" id="bkSearch" placeholder="🔍 Tìm khách, SĐT, địa điểm..." value="${esc(ui.bkSearch)}">
+    <div class="btns mb"><button class="btn sm light" data-act="importXlsx">📥 Nhập từ file Excel lịch thuê</button></div>
+    <div id="bkList">${list.length ? list.map(bookingCard).join('') : emptyBox('📝', 'Chưa có lịch thuê', 'Bấm + để thêm lịch khách book')}</div>
+    ${fab('newBooking')}`;
+};
+VIEW_MOUNT.bookings = () => {
+  const inp = $('#bkSearch');
+  inp?.addEventListener('input', () => { ui.bkSearch = inp.value; const pos = inp.selectionStart; rerender(); const n = $('#bkSearch'); n.focus(); n.setSelectionRange(pos, pos); });
+};
+function bookingCard(b) {
+  const d = parseYmd(b.date); const total = bookingTotal(b); const remain = total - moneyIn(b.deposit) - moneyIn(b.paid);
+  const job = db.jobs.find(j => j.bookingId === b.id);
+  return `<div class="card">
+    <div class="list-item">
+      <div class="date-badge"><div class="w">${WD[d.getDay()]}</div><div class="d">${pad(d.getDate())}</div><div class="m">${pad(d.getMonth() + 1)}/${String(d.getFullYear()).slice(2)}</div></div>
+      <div class="grow">
+        <div class="row between"><h3>${esc(b.customer)}</h3><span class="chip ${BK_STATUS[b.status]?.c}">${BK_STATUS[b.status]?.t}</span></div>
+        <div class="small">${b.phone ? '📞 ' + telLink(b.phone) + ' · ' : ''}🎉 ${esc(b.eventType || '')}</div>
+        <div class="small">🧾 ${esc(b.packageName || '—')}${b.hours ? ' · ' + fmtH(b.hours) : ''}${b.shootTime ? ' · ⏰ ' + esc(b.shootTime) : ''}</div>
+        <div class="small">📍 ${mapLink(b.location) || '<span class="muted">—</span>'}</div>
+        <div class="small">💵 Tổng <b class="money">${money(total)}</b> · Cọc ${money(b.deposit)} · ${remain > 0 ? `<span style="color:var(--bad)">Còn ${money(remain)}</span>` : '<span style="color:var(--ok)">Đã đủ</span>'}</div>
+        ${b.note ? `<div class="small muted">📝 ${esc(b.note)}</div>` : ''}
+        <div class="btns mt">
+          <button class="btn sm light" data-act="editBooking" data-id="${b.id}">Sửa</button>
+          ${job ? `<button class="btn sm light" data-act="gotoJob" data-id="${job.id}">📅 Xem job</button>` : (b.status !== 'cancel' ? `<button class="btn sm" data-act="jobFromBooking" data-id="${b.id}">+ Tạo job</button>` : '')}
+          <button class="btn sm light" data-act="shareBooking" data-id="${b.id}">↗ Gửi khách</button>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+function pkgOptions(sel) {
+  return SERVICES.map(sv => {
+    const ps = db.packages.filter(p => p.service === sv); if (!ps.length) return '';
+    return `<optgroup label="${esc(sv)}">${ps.map(p => `<option value="${p.id}" ${p.id === sel ? 'selected' : ''}>${esc(p.name)} – ${money(p.price)}</option>`).join('')}</optgroup>`;
+  }).join('') + db.packages.filter(p => !SERVICES.includes(p.service)).map(p => `<option value="${p.id}" ${p.id === sel ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
+}
+function bookingForm(id) {
+  const b = id ? { ...db.bookings.find(x => x.id === id) } : {
+    customer: '', phone: '', date: ui.selDay >= today() ? ui.selDay : today(), shootTime: '', eventType: 'Cưới', packageId: '', packageName: '',
+    hours: 2, location: '', price: 0, extra: 0, discount: 0, deposit: 0, paid: 0, status: 'hold', note: '',
+  };
+  const html = `<form class="form" id="f">
+    <div class="two">
+      <div><label>Tên khách *</label><input name="customer" required value="${esc(b.customer)}"></div>
+      <div><label>SĐT / Zalo</label><input name="phone" type="tel" inputmode="tel" value="${esc(b.phone)}"></div>
+    </div>
+    <div class="two">
+      <div><label>Ngày thuê *</label><input type="date" name="date" required value="${esc(b.date)}"></div>
+      <div><label>Giờ chụp</label><input type="time" name="shootTime" value="${esc(b.shootTime)}"></div>
+    </div>
+    <div id="conflict" class="hint"></div>
+    <div class="two">
+      <div><label>Loại tiệc</label><select name="eventType">${EVENT_TYPES.map(t => `<option ${t === b.eventType ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+      <div><label>Thời lượng (giờ)</label><input type="number" step="0.5" min="0" inputmode="decimal" name="hours" value="${esc(b.hours)}"></div>
+    </div>
+    <label>Dịch vụ / gói</label>
+    <select name="packageId"><option value="">— Chọn gói —</option>${pkgOptions(b.packageId)}</select>
+    <input name="packageName" class="mt" placeholder="Tên gói hiển thị" value="${esc(b.packageName)}">
+    <label>Địa điểm</label><input name="location" value="${esc(b.location)}">
+    <div class="two">
+      <div><label>Giá gói (đ)</label><input name="price" inputmode="numeric" data-money value="${esc(b.price)}"></div>
+      <div><label>Phát sinh / thêm (đ)</label><input name="extra" inputmode="numeric" data-money value="${esc(b.extra)}"></div>
+    </div>
+    <div class="two">
+      <div><label>Giảm giá (đ)</label><input name="discount" inputmode="numeric" data-money value="${esc(b.discount)}"></div>
+      <div><label>Đã cọc (đ)</label><input name="deposit" inputmode="numeric" data-money value="${esc(b.deposit)}"></div>
+    </div>
+    <div class="two">
+      <div><label>Đã thanh toán thêm (đ)</label><input name="paid" inputmode="numeric" data-money value="${esc(b.paid)}"></div>
+      <div><label>Trạng thái</label><select name="status">${Object.entries(BK_STATUS).map(([k, v]) => `<option value="${k}" ${k === b.status ? 'selected' : ''}>${v.t}</option>`).join('')}</select></div>
+    </div>
+    <label>Ghi chú (phát sinh giờ, yêu cầu khách...)</label><textarea name="note">${esc(b.note)}</textarea>
+    <div class="calc" id="calc"></div>
+    <div class="form-actions">
+      ${id ? `<button type="button" class="btn danger" data-act="delBooking" data-id="${id}">Xoá</button>` : ''}
+      <button class="btn" type="submit">Lưu lịch thuê</button>
+    </div>
+  </form>`;
+  openSheet(id ? 'Sửa lịch thuê' : 'Thêm lịch thuê', html, body => {
+    const f = $('#f', body);
+    const calc = () => {
+      const total = moneyIn(f.price.value) + moneyIn(f.extra.value) - moneyIn(f.discount.value);
+      const remain = total - moneyIn(f.deposit.value) - moneyIn(f.paid.value);
+      $('#calc', body).innerHTML = `Tổng tiền: <b>${money(total)}</b><br>Khách còn phải trả: <b style="color:${remain > 0 ? 'var(--bad)' : 'var(--ok)'}">${money(remain)}</b>`;
+      const same = db.bookings.filter(x => x.date === f.date.value && x.id !== id && x.status !== 'cancel');
+      $('#conflict', body).innerHTML = same.length ? `⚠️ Ngày này đã có ${same.length} lịch: ${same.map(x => esc(x.customer) + (x.shootTime ? ' (' + esc(x.shootTime) + ')' : '')).join(', ')}` : '';
+    };
+    f.packageId.addEventListener('change', () => {
+      const p = pkgById(f.packageId.value); if (!p) return;
+      f.packageName.value = `${p.service} – ${p.name}`; f.price.value = moneyFmt(p.price); if (p.hours) f.hours.value = p.hours; calc();
+    });
+    f.addEventListener('input', calc); f.addEventListener('change', calc); calc();
+    f.onsubmit = e => {
+      e.preventDefault();
+      const o = formData(f);
+      const data = {
+        customer: o.customer.trim(), phone: o.phone.trim(), date: o.date, shootTime: o.shootTime, eventType: o.eventType,
+        packageId: o.packageId, packageName: o.packageName.trim(), hours: num(o.hours), location: o.location.trim(),
+        price: moneyIn(o.price), extra: moneyIn(o.extra), discount: moneyIn(o.discount), deposit: moneyIn(o.deposit), paid: moneyIn(o.paid),
+        status: o.status, note: o.note.trim(),
+      };
+      if (id) Object.assign(db.bookings.find(x => x.id === id), data);
+      else db.bookings.push({ id: uid(), createdAt: Date.now(), ...data });
+      save(); closeSheet(); rerender(); toast('Đã lưu lịch thuê');
+    };
+  });
+}
+function bookingText(b) {
+  const total = bookingTotal(b);
+  return `🎞 ${db.settings.bizName.toUpperCase()} – XÁC NHẬN LỊCH
+Khách: ${b.customer}
+Ngày: ${fmtDate(b.date)}${b.shootTime ? ' – ' + b.shootTime : ''}
+Địa điểm: ${b.location || ''}
+Gói: ${b.packageName || ''}${b.hours ? ' (' + fmtH(b.hours) + ')' : ''}
+Tổng: ${money(total)}
+Đã cọc: ${money(b.deposit)}
+Còn lại: ${money(total - moneyIn(b.deposit) - moneyIn(b.paid))}
+Cảm ơn quý khách đã tin chọn ${db.settings.bizName}!${db.settings.phone ? '\nHotline: ' + db.settings.phone : ''}`;
+}
+
+/* ============ VIEW: Chấm công ============ */
+function tsFiltered(from, to, staffId) {
+  return db.timesheets.filter(t => inRange(t.date, from, to) && (!staffId || t.staffId === staffId));
+}
+function staffSelect(name, sel, allLabel) {
+  return `<select name="${name}" id="${name}">${allLabel ? `<option value="">${allLabel}</option>` : ''}${db.staff.filter(s => s.active || s.id === sel).map(s => `<option value="${s.id}" ${s.id === sel ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select>`;
+}
+VIEWS.timesheet = () => {
+  const list = tsFiltered(ui.tsFrom, ui.tsTo, ui.tsStaff).sort((a, b) => b.date.localeCompare(a.date) || (b.workStart || '').localeCompare(a.workStart || ''));
+  const tH = list.reduce((s, t) => s + num(t.travelHours), 0), wH = list.reduce((s, t) => s + num(t.workHours), 0);
+  const pending = db.jobs.filter(j => inRange(j.date, ui.tsFrom, ui.tsTo) && j.date <= today() && !jobHasTs(j) && (j.staffIds || []).length
+    && (isAdmin() || j.staffIds.includes(session.staffId)));
+  const noProfile = !isAdmin() && !session.staffId ? '<div class="card" style="border-color:#f8cdc9;background:#fdf3f2">⚠️ Tài khoản của bạn chưa được gắn với hồ sơ nhân viên. Hãy báo chủ cửa hàng để chấm công được.</div>' : '';
+  return noProfile + `<div class="filters">
+      <input type="date" id="tsFrom" value="${ui.tsFrom}"><input type="date" id="tsTo" value="${ui.tsTo}">
+    </div>
+    ${isAdmin() ? `<div class="filters" style="grid-template-columns:1fr">${staffSelect('tsStaff', ui.tsStaff, 'Tất cả nhân viên')}</div>` : ''}
+    <div class="stats">
+      <div class="stat"><div class="k">Di chuyển + setup</div><div class="v">${fmtH(tH)}</div><div class="tiny muted">× ${money(db.settings.travelRate)}/h</div></div>
+      <div class="stat"><div class="k">Giờ làm</div><div class="v">${fmtH(wH)}</div><div class="tiny muted">× ${money(db.settings.workRate)}/h</div></div>
+      <div class="stat hl" style="grid-column:1/-1"><div class="k">Thành tiền (${list.length} lượt)</div><div class="v money">${money(list.reduce((s, t) => s + tsPay(t), 0))}</div></div>
+    </div>
+    ${pending.length ? `<div class="card" style="border-color:#ffe0b2;background:#fffaf2"><b>⚠️ ${pending.length} job đã chạy chưa chấm công</b>
+      ${pending.map(j => `<div class="row between mt"><span class="small">${fmtDM(j.date)} · ${esc(j.customer || j.location)}</span><button class="btn sm" data-act="tsFromJob" data-id="${j.id}">Chấm công</button></div>`).join('')}</div>` : ''}
+    ${list.length ? list.map(tsCard).join('') : emptyBox('⏱', 'Chưa có chấm công trong khoảng này', 'Bấm + để chấm công, hoặc chấm từ job')}
+    ${fab('newTs')}`;
+};
+VIEW_MOUNT.timesheet = () => {
+  $('#tsFrom').onchange = e => { ui.tsFrom = e.target.value; rerender(); };
+  $('#tsTo').onchange = e => { ui.tsTo = e.target.value; rerender(); };
+  if ($('#tsStaff')) $('#tsStaff').onchange = e => { ui.tsStaff = e.target.value; rerender(); };
+};
+function tsCard(t) {
+  const j = t.jobId ? db.jobs.find(x => x.id === t.jobId) : null;
+  return `<div class="card" data-act="editTs" data-id="${t.id}" style="cursor:pointer">
+    <div class="row between"><div><b>${esc(staffName(t.staffId))}</b> <span class="muted small">· ${fmtDate(t.date)}</span></div>
+      <div class="money bold">${money(tsPay(t))}</div></div>
+    <div class="small muted">${j ? '📸 ' + esc(j.customer || j.location) : (t.note ? '📝 ' + esc(t.note) : 'Không gắn job')}</div>
+    <div class="small">🚗 ${fmtH(t.travelHours)} di chuyển + setup · ⏰ ${fmtH(t.workHours)} làm ${t.workStart ? `(${esc(t.workStart)}–${esc(t.workEnd)})` : ''}
+      ${t.paid ? '<span class="chip ok">Đã trả</span>' : ''}</div>
+  </div>`;
+}
+function tsForm(id, preset = {}) {
+  if (!isAdmin() && !session.staffId) return toast('Tài khoản chưa gắn hồ sơ nhân viên – báo chủ cửa hàng');
+  const t = id ? { ...db.timesheets.find(x => x.id === id) } : {
+    staffId: isAdmin() ? (ui.tsStaff || db.staff.find(s => s.active)?.id || '') : session.staffId, date: today(), jobId: '', travelHours: db.settings.defaultTravel,
+    workStart: '', workEnd: '', workHours: 0, note: '', ...preset,
+  };
+  if (!isAdmin() && t.paid) return toast('Lượt này đã được trả lương – không sửa được nữa');
+  const jobs = db.jobs.filter(j => (j.date >= ymd(new Date(Date.now() - 62 * 864e5)) && (isAdmin() || (j.staffIds || []).includes(session.staffId))) || j.id === t.jobId).sort(byDate).reverse();
+  const html = `<form class="form" id="f">
+    <label>Nhân viên *</label>${isAdmin() ? staffSelect('staffId', t.staffId) : `<input type="hidden" name="staffId" value="${esc(session.staffId)}"><div class="bold">${esc(staffName(session.staffId))}</div>`}
+    <div class="two">
+      <div><label>Ngày làm *</label><input type="date" name="date" required value="${esc(t.date)}"></div>
+      <div><label>Job</label><select name="jobId"><option value="">— Không —</option>${jobs.map(j => `<option value="${j.id}" ${j.id === t.jobId ? 'selected' : ''}>${fmtDM(j.date)} · ${esc(j.customer || j.location)}</option>`).join('')}</select></div>
+    </div>
+    <label>Thời gian di chuyển + setup máy (giờ) – ${money(db.settings.travelRate)}/giờ</label>
+    <input type="number" name="travelHours" step="0.25" min="0" inputmode="decimal" value="${esc(t.travelHours)}">
+    <div class="hint">Tính cả đi + về + setup/dọn máy. VD: 1,5 = 1 tiếng 30 phút.</div>
+    <label>Giờ làm (chụp) – ${money(db.settings.workRate)}/giờ</label>
+    <div class="three">
+      <div><input type="time" name="workStart" value="${esc(t.workStart)}"><div class="hint">Bắt đầu</div></div>
+      <div><input type="time" name="workEnd" value="${esc(t.workEnd)}"><div class="hint">Kết thúc</div></div>
+      <div><input type="number" name="workHours" step="0.25" min="0" inputmode="decimal" value="${esc(t.workHours)}"><div class="hint">Số giờ</div></div>
+    </div>
+    <label>Ghi chú (phát sinh, đổi ca...)</label><textarea name="note">${esc(t.note)}</textarea>
+    <div class="calc" id="calc"></div>
+    <div class="form-actions">
+      ${id ? `<button type="button" class="btn danger" data-act="delTs" data-id="${id}">Xoá</button>` : ''}
+      <button class="btn" type="submit">Lưu chấm công</button>
+    </div>
+  </form>`;
+  openSheet(id ? 'Sửa chấm công' : 'Chấm công', html, body => {
+    const f = $('#f', body);
+    const calc = () => {
+      const p = num(f.travelHours.value) * db.settings.travelRate + num(f.workHours.value) * db.settings.workRate;
+      $('#calc', body).innerHTML = `${fmtH(f.travelHours.value)} × ${money(db.settings.travelRate)} + ${fmtH(f.workHours.value)} × ${money(db.settings.workRate)} = <b class="money">${money(p)}</b>`;
+    };
+    const setH = () => { if (f.workStart.value && f.workEnd.value) f.workHours.value = hoursBetween(f.workStart.value, f.workEnd.value); calc(); };
+    f.workStart.addEventListener('change', setH); f.workEnd.addEventListener('change', setH);
+    f.jobId.addEventListener('change', () => {
+      const j = db.jobs.find(x => x.id === f.jobId.value); if (!j) return;
+      f.date.value = j.date; f.travelHours.value = j.travelHours; f.workStart.value = j.shootStart || ''; f.workEnd.value = j.shootEnd || '';
+      f.workHours.value = hoursBetween(j.shootStart, j.shootEnd) || j.packageHours; calc();
+    });
+    f.addEventListener('input', calc); calc();
+    f.onsubmit = e => {
+      e.preventDefault(); const o = formData(f);
+      if (!o.staffId) return alert('Chọn nhân viên');
+      const data = { staffId: o.staffId, date: o.date, jobId: o.jobId, travelHours: num(o.travelHours), workStart: o.workStart, workEnd: o.workEnd, workHours: num(o.workHours), note: o.note.trim() };
+      if (id) Object.assign(db.timesheets.find(x => x.id === id), data);
+      else db.timesheets.push({ id: uid(), createdAt: Date.now(), paid: false, ...data });
+      save(); closeSheet(); rerender(); toast('Đã lưu chấm công');
+    };
+  });
+}
+function tsFromJob(jobId) {
+  const j = db.jobs.find(x => x.id === jobId); if (!j) return;
+  if (!(j.staffIds || []).length) { toast('Job chưa xếp nhân viên'); return jobForm(jobId); }
+  let added = 0;
+  const work = hoursBetween(j.shootStart, j.shootEnd) || num(j.packageHours);
+  for (const sid of j.staffIds.filter(s => isAdmin() || s === session.staffId)) {
+    if (db.timesheets.some(t => t.jobId === j.id && t.staffId === sid)) continue;
+    db.timesheets.push({ id: uid(), createdAt: Date.now(), paid: false, staffId: sid, date: j.date, jobId: j.id, travelHours: num(j.travelHours), workStart: j.shootStart, workEnd: j.shootEnd, workHours: work, note: '' });
+    added++;
+  }
+  save();
+  ui.tsFrom = j.date < ui.tsFrom ? monthStart(parseYmd(j.date)) : ui.tsFrom;
+  ui.tsTo = j.date > ui.tsTo ? monthEnd(parseYmd(j.date)) : ui.tsTo;
+  toast(added ? `Đã chấm công ${added} nhân viên – kiểm tra & sửa giờ nếu có phát sinh` : 'Job này đã được chấm công');
+  if (location.hash !== '#timesheet') location.hash = '#timesheet'; else rerender();
+}
+
+/* ============ VIEW: Lương & kế toán ============ */
+function payrollData(from, to) {
+  const rows = db.staff.map(s => {
+    const ts = tsFiltered(from, to, s.id);
+    const adj = db.adjustments.filter(a => a.staffId === s.id && inRange(a.date, from, to));
+    const travelH = ts.reduce((x, t) => x + num(t.travelHours), 0), workH = ts.reduce((x, t) => x + num(t.workHours), 0);
+    const travelPay = travelH * db.settings.travelRate, workPay = workH * db.settings.workRate;
+    const bonus = adj.filter(a => a.type === 'bonus').reduce((x, a) => x + moneyIn(a.amount), 0);
+    const deduct = adj.filter(a => a.type === 'deduct').reduce((x, a) => x + moneyIn(a.amount), 0);
+    const advance = adj.filter(a => a.type === 'advance').reduce((x, a) => x + moneyIn(a.amount), 0);
+    const gross = travelPay + workPay + bonus - deduct;
+    const net = gross - advance;
+    const paidAmt = ts.filter(t => t.paid).reduce((x, t) => x + tsPay(t), 0) + adj.filter(a => a.paid).reduce((x, a) => x + adjSign(a), 0);
+    const jobs = new Set(ts.map(t => t.jobId).filter(Boolean)).size;
+    return { s, ts, adj, travelH, workH, travelPay, workPay, bonus, deduct, advance, gross, net, paidAmt, unpaid: net - paidAmt, jobs, count: ts.length };
+  }).filter(r => r.count || r.adj.length);
+  const bks = db.bookings.filter(b => b.status !== 'cancel' && inRange(b.date, from, to));
+  const revenue = bks.reduce((x, b) => x + bookingTotal(b), 0);
+  const collected = bks.reduce((x, b) => x + moneyIn(b.deposit) + moneyIn(b.paid), 0);
+  const labor = rows.reduce((x, r) => x + r.gross, 0);
+  return { rows, bks, revenue, collected, receivable: revenue - collected, labor, profit: revenue - labor, unpaid: rows.reduce((x, r) => x + r.unpaid, 0) };
+}
+VIEWS.payroll = () => {
+  if (!isAdmin()) return staffPayrollView();
+  const P = payrollData(ui.payFrom, ui.payTo);
+  const jobsNoTs = db.jobs.filter(j => inRange(j.date, ui.payFrom, ui.payTo) && j.date <= today() && !jobHasTs(j));
+  const bkNoPrice = P.bks.filter(b => !bookingTotal(b));
+  const pastDebt = P.bks.filter(b => b.date < today() && bookingTotal(b) - moneyIn(b.deposit) - moneyIn(b.paid) > 0);
+  const notes = [];
+  if (jobsNoTs.length) notes.push(`⚠️ <b>${jobsNoTs.length} job</b> đã chạy nhưng chưa chấm công → lương kỳ này có thể đang thiếu. <a class="link" href="#timesheet">Chấm công ngay</a>`);
+  if (bkNoPrice.length) notes.push(`⚠️ <b>${bkNoPrice.length} lịch thuê</b> chưa nhập giá → doanh thu đang bị tính thiếu.`);
+  if (pastDebt.length) notes.push(`💸 <b>${pastDebt.length} khách</b> đã chạy xong nhưng còn nợ <b>${money(pastDebt.reduce((x, b) => x + bookingTotal(b) - moneyIn(b.deposit) - moneyIn(b.paid), 0))}</b> – nhớ thu.`);
+  if (P.revenue) notes.push(`📊 Tỷ lệ chi phí nhân công / doanh thu: <b>${Math.round(P.labor / P.revenue * 100)}%</b>.`);
+  if (P.unpaid > 0) notes.push(`🧾 Còn <b>${money(P.unpaid)}</b> lương chưa trả cho nhân viên trong kỳ.`);
+  return rangeButtons() + `
+    <div class="stats">
+      <div class="stat"><div class="k">Doanh thu (${P.bks.length} lịch)</div><div class="v money">${money(P.revenue)}</div></div>
+      <div class="stat"><div class="k">Đã thu khách</div><div class="v money">${money(P.collected)}</div></div>
+      <div class="stat"><div class="k">Chi phí lương NV</div><div class="v money">${money(P.labor)}</div></div>
+      <div class="stat"><div class="k">Còn phải thu khách</div><div class="v money">${money(P.receivable)}</div></div>
+      <div class="stat hl" style="grid-column:1/-1"><div class="k">Lợi nhuận gộp (doanh thu − lương)</div><div class="v money">${money(P.profit)}</div></div>
+    </div>
+    ${notes.length ? `<div class="card"><h3>🧮 Ghi chú của kế toán</h3>${notes.map(n => `<div class="small mt">${n}</div>`).join('')}</div>` : ''}
+    <div class="section-title"><h2>Bảng lương</h2><button class="btn sm light" data-act="exportPayroll">⬇ Xuất Excel</button></div>
+    ${P.rows.length ? P.rows.map(r => `<div class="card">
+      <div class="row between"><h3>${esc(r.s.name)}</h3>${r.unpaid <= 0 && r.net > 0 ? '<span class="chip ok">Đã trả đủ</span>' : (r.paidAmt ? '<span class="chip warn">Trả một phần</span>' : '<span class="chip">Chưa trả</span>')}</div>
+      <table class="tbl">
+        <tr><td>Di chuyển + setup</td><td class="r">${fmtH(r.travelH)}</td><td class="r money">${money(r.travelPay)}</td></tr>
+        <tr><td>Giờ làm (${r.jobs} job)</td><td class="r">${fmtH(r.workH)}</td><td class="r money">${money(r.workPay)}</td></tr>
+        ${r.bonus ? `<tr><td>Thưởng / phụ cấp</td><td></td><td class="r money">+${money(r.bonus)}</td></tr>` : ''}
+        ${r.deduct ? `<tr><td>Phạt / trừ</td><td></td><td class="r money">−${money(r.deduct)}</td></tr>` : ''}
+        ${r.advance ? `<tr><td>Đã tạm ứng</td><td></td><td class="r money">−${money(r.advance)}</td></tr>` : ''}
+        <tr class="total"><td>Thực nhận</td><td></td><td class="r money">${money(r.net)}</td></tr>
+        ${r.paidAmt ? `<tr><td class="muted">Đã trả</td><td></td><td class="r money muted">${money(r.paidAmt)}</td></tr><tr><td class="bold">Còn phải trả</td><td></td><td class="r money bold">${money(r.unpaid)}</td></tr>` : ''}
+      </table>
+      <div class="btns mt">
+        <button class="btn sm light" data-act="payslip" data-id="${r.s.id}">🧾 Phiếu lương</button>
+        <button class="btn sm light" data-act="newAdj" data-id="${r.s.id}">± Thưởng / ứng</button>
+        ${r.unpaid > 0 ? `<button class="btn sm" data-act="markPaid" data-id="${r.s.id}">✓ Đã trả lương</button>` : (r.paidAmt ? `<button class="btn sm ghost" data-act="unmarkPaid" data-id="${r.s.id}">Huỷ đã trả</button>` : '')}
+      </div>
+    </div>`).join('') : emptyBox('💰', 'Chưa có dữ liệu lương trong kỳ', 'Chấm công cho nhân viên để tính lương')}
+    <div class="btns mt"><button class="btn sm light" data-act="newAdj" data-id="">± Thêm thưởng / tạm ứng / trừ</button></div>`;
+};
+function rangeButtons() {
+  return `<div class="filters"><input type="date" id="payFrom" value="${ui.payFrom}"><input type="date" id="payTo" value="${ui.payTo}"></div>
+    <div class="btns mb">
+      <button class="btn sm light" data-act="payRange" data-v="this">Tháng này</button>
+      <button class="btn sm light" data-act="payRange" data-v="prev">Tháng trước</button>
+      <button class="btn sm light" data-act="payRange" data-v="h1">1–15</button>
+      <button class="btn sm light" data-act="payRange" data-v="h2">16–cuối tháng</button>
+    </div>`;
+}
+// Nhân viên chỉ xem lương của chính mình
+function staffPayrollView() {
+  const r = payrollData(ui.payFrom, ui.payTo).rows.find(x => x.s.id === session.staffId);
+  return rangeButtons() + (r ? `<div class="stats">
+      <div class="stat"><div class="k">Số job</div><div class="v">${r.jobs}</div></div>
+      <div class="stat"><div class="k">Tổng giờ</div><div class="v">${fmtH(r.travelH + r.workH)}</div></div>
+      <div class="stat hl" style="grid-column:1/-1"><div class="k">Thực nhận kỳ này</div><div class="v money">${money(r.net)}</div>
+      ${r.paidAmt ? `<div class="tiny" style="color:var(--cream)">Đã nhận ${money(r.paidAmt)} · Còn ${money(r.unpaid)}</div>` : ''}</div>
+    </div><div class="card">${payslipHtml(session.staffId)}</div>`
+    : emptyBox('💰', 'Chưa có lương trong kỳ này', session.staffId ? 'Chấm công sau mỗi job để tính lương' : 'Tài khoản chưa gắn hồ sơ nhân viên'));
+}
+VIEW_MOUNT.payroll = () => {
+  $('#payFrom').onchange = e => { ui.payFrom = e.target.value; rerender(); };
+  $('#payTo').onchange = e => { ui.payTo = e.target.value; rerender(); };
+};
+function payslipHtml(staffId) {
+  const r = payrollData(ui.payFrom, ui.payTo).rows.find(x => x.s.id === staffId); if (!r) return '';
+  const ts = r.ts.slice().sort((a, b) => a.date.localeCompare(b.date));
+  return `<div class="payslip" id="payslip">
+    <div class="head"><h3>${esc(db.settings.bizName)}</h3><div class="bold">PHIẾU LƯƠNG</div>
+      <div class="small">Nhân viên: <b>${esc(r.s.name)}</b>${r.s.phone ? ' · ' + esc(r.s.phone) : ''}</div>
+      <div class="small">Kỳ: ${fmtDM(ui.payFrom)}/${ui.payFrom.slice(0, 4)} – ${fmtDM(ui.payTo)}/${ui.payTo.slice(0, 4)}</div></div>
+    <table class="tbl">
+      <tr><th>Ngày</th><th>Job</th><th class="r">DC+ST</th><th class="r">Làm</th><th class="r">Tiền</th></tr>
+      ${ts.map(t => { const j = db.jobs.find(x => x.id === t.jobId); return `<tr><td>${fmtDM(t.date)}</td><td class="small">${esc(j ? (j.customer || j.location) : t.note || '')}</td><td class="r">${fmtH(t.travelHours)}</td><td class="r">${fmtH(t.workHours)}</td><td class="r money">${money(tsPay(t))}</td></tr>`; }).join('')}
+      <tr class="total"><td colspan="2">Cộng</td><td class="r">${fmtH(r.travelH)}</td><td class="r">${fmtH(r.workH)}</td><td class="r money">${money(r.travelPay + r.workPay)}</td></tr>
+    </table>
+    <table class="tbl mt">
+      <tr><td>Di chuyển + setup: ${fmtH(r.travelH)} × ${money(db.settings.travelRate)}</td><td class="r money">${money(r.travelPay)}</td></tr>
+      <tr><td>Giờ làm: ${fmtH(r.workH)} × ${money(db.settings.workRate)}</td><td class="r money">${money(r.workPay)}</td></tr>
+      ${r.adj.map(a => `<tr><td>${ADJ_TYPES[a.type]}${a.note ? ': ' + esc(a.note) : ''} (${fmtDM(a.date)})</td><td class="r money">${a.type === 'bonus' ? '+' : '−'}${money(a.amount)}</td></tr>`).join('')}
+      <tr class="total"><td>THỰC NHẬN</td><td class="r money">${money(r.net)}</td></tr>
+      ${r.paidAmt ? `<tr><td>Đã trả</td><td class="r money">${money(r.paidAmt)}</td></tr><tr><td class="bold">Còn lại</td><td class="r money bold">${money(r.unpaid)}</td></tr>` : ''}
+    </table>
+    <div class="row between mt small muted"><span>Người lập phiếu</span><span>Nhân viên ký nhận</span></div>
+  </div>
+  <div class="btns mt no-print"><button class="btn" data-act="copyPayslip" data-id="${staffId}">📋 Gửi qua Zalo</button><button class="btn light" data-act="printSheet">🖨 In / lưu PDF</button></div>`;
+}
+function payslipText(staffId) {
+  const r = payrollData(ui.payFrom, ui.payTo).rows.find(x => x.s.id === staffId); if (!r) return '';
+  const lines = r.ts.slice().sort((a, b) => a.date.localeCompare(b.date)).map(t => { const j = db.jobs.find(x => x.id === t.jobId); return `• ${fmtDM(t.date)} ${j ? (j.customer || j.location) : ''}: DC ${fmtH(t.travelHours)} + làm ${fmtH(t.workHours)} = ${money(tsPay(t))}`; });
+  return `🧾 PHIẾU LƯƠNG – ${db.settings.bizName}
+NV: ${r.s.name}
+Kỳ: ${fmtDM(ui.payFrom)} – ${fmtDM(ui.payTo)}/${ui.payTo.slice(0, 4)}
+${lines.join('\n')}
+—
+Di chuyển + setup: ${fmtH(r.travelH)} × ${money(db.settings.travelRate)} = ${money(r.travelPay)}
+Giờ làm: ${fmtH(r.workH)} × ${money(db.settings.workRate)} = ${money(r.workPay)}
+${r.adj.map(a => `${ADJ_TYPES[a.type]}${a.note ? ' (' + a.note + ')' : ''}: ${a.type === 'bonus' ? '+' : '−'}${money(a.amount)}`).join('\n')}
+💰 THỰC NHẬN: ${money(r.net)}${r.paidAmt ? `\nĐã trả: ${money(r.paidAmt)} · Còn lại: ${money(r.unpaid)}` : ''}`.replace(/\n\n/g, '\n');
+}
+function adjForm(staffId, id) {
+  const a = id ? { ...db.adjustments.find(x => x.id === id) } : { staffId, type: 'bonus', amount: 0, date: today() > ui.payTo ? ui.payTo : today(), note: '' };
+  openSheet('Thưởng / tạm ứng / trừ', `<form class="form" id="f">
+    <label>Nhân viên *</label>${staffSelect('staffId', a.staffId)}
+    <label>Loại</label><div class="seg" id="typeSeg">${Object.entries(ADJ_TYPES).map(([k, v]) => `<button type="button" data-v="${k}" class="${k === a.type ? 'on' : ''}">${v}</button>`).join('')}</div>
+    <input type="hidden" name="type" value="${a.type}">
+    <div class="two"><div><label>Số tiền (đ) *</label><input name="amount" required inputmode="numeric" data-money value="${esc(a.amount)}"></div>
+    <div><label>Ngày</label><input type="date" name="date" value="${esc(a.date)}"></div></div>
+    <label>Lý do / ghi chú</label><input name="note" value="${esc(a.note)}" placeholder="VD: thưởng job xa, tạm ứng xăng...">
+    <div class="form-actions">${id ? `<button type="button" class="btn danger" data-act="delAdj" data-id="${id}">Xoá</button>` : ''}<button class="btn">Lưu</button></div>
+  </form>`, body => {
+    const f = $('#f', body);
+    $$('#typeSeg button', body).forEach(b => b.onclick = () => { $$('#typeSeg button', body).forEach(x => x.classList.remove('on')); b.classList.add('on'); f.type.value = b.dataset.v; });
+    f.onsubmit = e => {
+      e.preventDefault(); const o = formData(f);
+      const data = { staffId: o.staffId, type: o.type, amount: moneyIn(o.amount), date: o.date, note: o.note.trim() };
+      if (id) Object.assign(db.adjustments.find(x => x.id === id), data); else db.adjustments.push({ id: uid(), paid: false, ...data });
+      save(); closeSheet(); rerender(); toast('Đã lưu');
+    };
+  });
+}
+function exportPayroll() {
+  const P = payrollData(ui.payFrom, ui.payTo);
+  const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const rows = [[`BẢNG LƯƠNG ${db.settings.bizName}`, `Từ ${ui.payFrom}`, `Đến ${ui.payTo}`], [],
+  ['Nhân viên', 'SĐT', 'Số job', 'Giờ DC+setup', `Tiền DC+setup (${db.settings.travelRate}/h)`, 'Giờ làm', `Tiền giờ làm (${db.settings.workRate}/h)`, 'Thưởng', 'Trừ', 'Tạm ứng', 'Thực nhận', 'Đã trả', 'Còn phải trả']];
+  P.rows.forEach(r => rows.push([r.s.name, r.s.phone, r.jobs, r.travelH, r.travelPay, r.workH, r.workPay, r.bonus, r.deduct, r.advance, r.net, r.paidAmt, r.unpaid]));
+  rows.push(['TỔNG', '', '', '', '', '', '', '', '', '', P.rows.reduce((x, r) => x + r.net, 0), '', P.unpaid]);
+  rows.push([], ['CHI TIẾT CHẤM CÔNG'], ['Ngày', 'Nhân viên', 'Job', 'Địa điểm', 'Giờ DC+setup', 'Bắt đầu', 'Kết thúc', 'Giờ làm', 'Thành tiền', 'Đã trả', 'Ghi chú']);
+  tsFiltered(ui.payFrom, ui.payTo).sort((a, b) => a.date.localeCompare(b.date)).forEach(t => {
+    const j = db.jobs.find(x => x.id === t.jobId);
+    rows.push([t.date, staffName(t.staffId), j?.customer || '', j?.location || '', t.travelHours, t.workStart, t.workEnd, t.workHours, tsPay(t), t.paid ? 'x' : '', t.note]);
+  });
+  rows.push([], ['TỔNG HỢP KẾ TOÁN'], ['Doanh thu', P.revenue], ['Đã thu khách', P.collected], ['Còn phải thu', P.receivable], ['Chi phí lương', P.labor], ['Lợi nhuận gộp', P.profit]);
+  download(`bang-luong_${ui.payFrom}_${ui.payTo}.csv`, '﻿' + rows.map(r => r.map(q).join(',')).join('\r\n'), 'text/csv;charset=utf-8');
+}
+
+/* ============ VIEW: Nhân viên ============ */
+VIEWS.staff = () => {
+  const from = monthStart(), to = monthEnd();
+  const card = s => {
+    const ts = tsFiltered(from, to, s.id); const pay = ts.reduce((x, t) => x + tsPay(t), 0);
+    const next = db.jobs.filter(j => j.date >= today() && (j.staffIds || []).includes(s.id)).sort(byDate)[0];
+    const zalo = s.phone ? `https://zalo.me/${s.phone.replace(/\D/g, '').replace(/^84/, '0')}` : '';
+    return `<div class="card" style="${s.active ? '' : 'opacity:.55'}">
+      <div class="row between"><h3>${esc(s.name)} ${s.active ? '' : '<span class="chip">Nghỉ</span>'}${s.id === session.staffId ? ' <span class="chip ok">Bạn</span>' : ''}</h3>${isAdmin() ? `<span class="small muted">Tháng này: <b class="money">${money(pay)}</b></span>` : ''}</div>
+      <div class="small">📞 ${telLink(s.phone)}${s.note && isAdmin() ? ' · ' + esc(s.note) : ''}</div>
+      <div class="small muted">${isAdmin() ? ts.length + ' lượt chấm công tháng này' : ''}${next ? ` · Job tới: ${fmtDM(next.date)} ${esc(next.customer || next.location)}` : ''}</div>
+      <div class="btns mt">
+        ${s.phone ? `<a class="btn sm light" href="tel:${esc(s.phone.replace(/\s/g, ''))}">📞 Gọi</a><a class="btn sm light" target="_blank" rel="noopener" href="${zalo}">💬 Zalo</a>` : ''}
+        ${isAdmin() ? `<button class="btn sm light" data-act="editStaff" data-id="${s.id}">Sửa</button>` : ''}
+      </div></div>`;
+  };
+  const act = db.staff.filter(s => s.active), off = db.staff.filter(s => !s.active);
+  if (!isAdmin()) return act.map(card).join('') || emptyBox('👥', 'Chưa có nhân viên', '');
+  return `<div class="stats"><div class="stat"><div class="k">Đang làm</div><div class="v">${act.length}</div></div>
+    <div class="stat"><div class="k">Lương tháng này</div><div class="v money">${money(tsFiltered(from, to).reduce((x, t) => x + tsPay(t), 0))}</div></div></div>
+    ${act.map(card).join('')}${off.length ? '<div class="section-title"><h2>Đã nghỉ</h2></div>' + off.map(card).join('') : ''}
+    ${fab('newStaff')}`;
+};
+function staffForm(id) {
+  const s = id ? { ...staffById(id) } : { name: '', phone: '', note: '', active: true };
+  openSheet(id ? 'Sửa nhân viên' : 'Thêm nhân viên', `<form class="form" id="f">
+    <label>Tên nhân viên *</label><input name="name" required value="${esc(s.name)}">
+    <label>Số điện thoại</label><input name="phone" type="tel" inputmode="tel" value="${esc(s.phone)}" placeholder="09xx xxx xxx">
+    <label>Ghi chú (vai trò, STK ngân hàng...)</label><input name="note" value="${esc(s.note)}">
+    <div class="checks mt" style="grid-template-columns:1fr"><label><input type="checkbox" name="active" ${s.active ? 'checked' : ''}> Đang làm việc</label></div>
+    <div class="form-actions">${id ? `<button type="button" class="btn danger" data-act="delStaff" data-id="${id}">Xoá</button>` : ''}<button class="btn">Lưu</button></div>
+  </form>`, body => {
+    const f = $('#f', body);
+    f.onsubmit = e => {
+      e.preventDefault(); const o = formData(f);
+      const data = { name: o.name.trim(), phone: o.phone.trim(), note: o.note.trim(), active: !!o.active };
+      if (id) Object.assign(staffById(id), data); else db.staff.push({ id: uid(), ...data });
+      save(); closeSheet(); rerender(); toast('Đã lưu nhân viên');
+    };
+  });
+}
+
+/* ============ VIEW: Cài đặt ============ */
+const ROLE_NAMES = { admin: 'Quản lý (toàn quyền)', staff: 'Nhân viên' };
+const USER_STATUS = { pending: { t: 'Chờ duyệt', c: 'warn' }, approved: { t: 'Đã duyệt', c: 'ok' }, blocked: { t: 'Đã khoá', c: 'bad' } };
+function accountCard() {
+  if (!CLOUD) return `<div class="card small muted">🔌 Đang chạy <b>chế độ offline</b> (dữ liệu chỉ trên máy này). Điền <code>firebase-config.js</code> để bật máy chủ trực tuyến + cấp phép đăng nhập.</div>`;
+  return `<div class="card"><div class="row between"><div><h3>${esc(session.name || session.email)}</h3>
+      <div class="small muted">${esc(session.email)}</div>
+      <div class="small">${session.owner ? '👑 Chủ cửa hàng' : esc(ROLE_NAMES[session.role])}${session.staffId ? ' · Hồ sơ: ' + esc(staffName(session.staffId)) : ''}</div></div>
+      <button class="btn sm ghost" data-act="signOut">Đăng xuất</button></div>
+      <div class="tiny muted mt">☁️ Dữ liệu đồng bộ trực tuyến${window.LPTB_cloud?.online === false ? ' – <b>đang mất mạng</b>, sẽ tự gửi khi có mạng lại' : ''}</div></div>`;
+}
+function accessCard() {
+  if (!CLOUD || !isAdmin()) return '';
+  const us = (window.LPTB_cloud?.users || []).slice().sort((a, b) => (a.status === 'pending' ? 0 : 1) - (b.status === 'pending' ? 0 : 1) || String(a.name || a.email).localeCompare(b.name || b.email));
+  return `<div class="card"><h3>🔐 Cấp phép truy cập</h3>
+    <div class="small muted mb">Ai muốn dùng app phải đăng ký tài khoản, sau đó bạn duyệt ở đây. Người chưa duyệt không xem được dữ liệu.</div>
+    ${us.map(u => `<div class="row between" style="padding:8px 0;border-bottom:1px solid var(--line)">
+      <div class="grow"><b>${esc(u.name || '(chưa đặt tên)')}</b> <span class="chip ${USER_STATUS[u.status]?.c}">${USER_STATUS[u.status]?.t || u.status}</span><br>
+        <span class="tiny muted">${esc(u.email)} · ${esc(ROLE_NAMES[u.role] || '')}${u.staffId ? ' · ' + esc(staffName(u.staffId)) : ''}</span></div>
+      ${u.id === session.uid ? '<span class="tiny muted">Bạn</span>' : `<button class="btn sm ${u.status === 'pending' ? '' : 'light'}" data-act="editUser" data-id="${u.id}">${u.status === 'pending' ? 'Duyệt' : 'Sửa'}</button>`}
+    </div>`).join('') || '<div class="small muted">Chưa có ai đăng ký.</div>'}
+  </div>`;
+}
+function installCard() {
+  return `<div class="card"><h3>📲 Cài app lên điện thoại</h3>
+      <div class="small"><b>Android (Chrome):</b> mở link app → menu ⋮ → <i>Thêm vào màn hình chính / Cài đặt ứng dụng</i>.</div>
+      <div class="small mt"><b>iPhone (Safari):</b> mở link app → nút Chia sẻ ⬆ → <i>Thêm vào MH chính</i>.</div>
+      <div class="small mt muted">Sau khi cài, app có biểu tượng riêng, mở toàn màn hình.</div>
+      ${installPrompt ? '<button class="btn mt" data-act="install">Cài đặt ngay</button>' : ''}
+    </div>`;
+}
+function userForm(uid) {
+  const u = (window.LPTB_cloud?.users || []).find(x => x.id === uid); if (!u) return;
+  const guess = db.staff.find(s => norm(s.name) && norm(u.name).includes(norm(s.name)));
+  const sel = u.staffId || guess?.id || '';
+  openSheet(u.status === 'pending' ? 'Duyệt tài khoản' : 'Quyền truy cập', `<form class="form" id="f">
+    <div class="kv"><span class="k">Tên</span><b>${esc(u.name || '')}</b><span class="k">Email</span><span>${esc(u.email)}</span></div>
+    <label>Quyền</label><select name="role">${Object.entries(ROLE_NAMES).map(([k, v]) => `<option value="${k}" ${k === (u.role || 'staff') ? 'selected' : ''}>${v}</option>`).join('')}</select>
+    <div class="hint">Nhân viên: xem lịch job, chấm công & xem lương của mình. Quản lý: toàn quyền như chủ (kể cả duyệt người khác).</div>
+    <label>Gắn với hồ sơ nhân viên</label>
+    <select name="staffId"><option value="">— Không gắn —</option>${db.staff.map(s => `<option value="${s.id}" ${s.id === sel ? 'selected' : ''}>${esc(s.name)}${s.phone ? ' · ' + esc(s.phone) : ''}</option>`).join('')}
+      <option value="__new">➕ Tạo hồ sơ mới: ${esc(u.name || u.email)}</option></select>
+    <div class="hint">Bắt buộc với nhân viên để chấm công & xem lương đúng người.</div>
+    <div class="form-actions">
+      ${u.status !== 'blocked' ? `<button type="button" class="btn danger" data-act="blockUser" data-id="${uid}">${u.status === 'pending' ? 'Từ chối' : 'Khoá'}</button>` : ''}
+      <button class="btn" type="submit">${u.status === 'approved' ? 'Lưu' : 'Duyệt cho vào app'}</button>
+    </div></form>`, body => {
+    const f = $('#f', body);
+    f.onsubmit = async e => {
+      e.preventDefault(); const o = formData(f);
+      let staffId = o.staffId;
+      if (staffId === '__new') { const s = { id: uid_(), name: u.name || u.email.split('@')[0], phone: u.phone || '', note: '', active: true }; db.staff.push(s); save(); staffId = s.id; }
+      if (o.role === 'staff' && !staffId && !confirm('Chưa gắn hồ sơ nhân viên – người này sẽ không chấm công được. Vẫn duyệt?')) return;
+      await window.LPTB_cloud.setUser(uid, { status: 'approved', role: o.role, staffId });
+      closeSheet(); toast('Đã duyệt ' + (u.name || u.email));
+    };
+  });
+}
+const uid_ = uid;
+VIEWS.settings = () => {
+  if (!isAdmin()) return accountCard() + installCard() + '<div class="small muted" style="text-align:center;margin:16px 0">LamusePTB · mã nguồn mở (MIT)</div>';
+  const st = db.settings;
+  const size = new Blob([JSON.stringify(db)]).size;
+  return accountCard() + accessCard() + `<form class="form card" id="setForm">
+      <h3>Doanh nghiệp</h3>
+      <label>Tên</label><input name="bizName" value="${esc(st.bizName)}">
+      <div class="two"><div><label>Hotline</label><input name="phone" value="${esc(st.phone)}"></div><div><label>Địa chỉ</label><input name="address" value="${esc(st.address)}"></div></div>
+      <h3 class="mt">Đơn giá lương</h3>
+      <div class="two"><div><label>Di chuyển + setup (đ/giờ)</label><input name="travelRate" inputmode="numeric" data-money value="${st.travelRate}"></div>
+      <div><label>Giờ làm (đ/giờ)</label><input name="workRate" inputmode="numeric" data-money value="${st.workRate}"></div></div>
+      <label>Mặc định giờ di chuyển + setup cho job mới</label><input name="defaultTravel" type="number" step="0.25" min="0" value="${st.defaultTravel}">
+      <div class="form-actions" style="position:static"><button class="btn">Lưu cài đặt</button></div>
+    </form>
+    <div class="card"><div class="row between"><h3>Bảng giá dịch vụ</h3><button class="btn sm" data-act="newPkg">+ Gói</button></div>
+      ${SERVICES.concat([...new Set(db.packages.map(p => p.service))].filter(x => !SERVICES.includes(x))).map(sv => {
+    const ps = db.packages.filter(p => p.service === sv); if (!ps.length) return '';
+    return `<div class="small bold mt" style="color:var(--brown)">${esc(sv)}</div>` + ps.map(p => `<div class="row between small" style="padding:6px 0;border-bottom:1px solid var(--line);cursor:pointer" data-act="editPkg" data-id="${p.id}"><span>${esc(p.name)}${p.hours ? ' · ' + fmtH(p.hours) : ''}<br><span class="tiny muted">${esc(p.desc || '')}</span></span><b class="money">${money(p.price)}</b></div>`).join('');
+  }).join('')}
+    </div>
+    <div class="card"><h3>Dữ liệu & sao lưu</h3>
+      <div class="small muted mb">${CLOUD ? 'Dữ liệu lưu trên máy chủ trực tuyến' : 'Dữ liệu lưu ngay trên máy này'} (${(size / 1024).toFixed(1)} KB): ${db.bookings.length} lịch thuê · ${db.jobs.length} job · ${db.timesheets.length} chấm công. ${CLOUD ? 'Có thể tải file sao lưu về máy để cất giữ thêm.' : 'Hãy sao lưu thường xuyên.'}</div>
+      <div class="btns">
+        <button class="btn sm" data-act="backup">⬇ Sao lưu (file .json)</button>
+        <button class="btn sm light" data-act="restore">⬆ ${CLOUD ? 'Đưa file sao lưu lên máy chủ' : 'Khôi phục / nhập file'}</button>
+        <button class="btn sm light" data-act="importXlsx">📥 Nhập Excel lịch thuê</button>
+        ${CLOUD ? '' : '<button class="btn sm danger" data-act="wipe">Xoá toàn bộ</button>'}
+      </div>
+    </div>
+    ${installCard()}
+    <div class="small muted" style="text-align:center;margin:16px 0">LamusePTB · mã nguồn mở (MIT) · v1.0</div>`;
+};
+VIEW_MOUNT.settings = () => {
+  const f = $('#setForm'); if (!f) return;
+  $$('input[data-money]', f).forEach(bindMoney);
+  f.onsubmit = e => {
+    e.preventDefault(); const o = formData(f);
+    Object.assign(db.settings, { bizName: o.bizName.trim() || 'Lamuse Photobooth', phone: o.phone.trim(), address: o.address.trim(), travelRate: moneyIn(o.travelRate), workRate: moneyIn(o.workRate), defaultTravel: num(o.defaultTravel) });
+    save(); toast('Đã lưu cài đặt'); rerender();
+  };
+};
+function pkgForm(id) {
+  const p = id ? { ...pkgById(id) } : { service: 'Photobooth', name: '', hours: 2, price: 0, desc: '' };
+  openSheet(id ? 'Sửa gói' : 'Thêm gói', `<form class="form" id="f">
+    <label>Dịch vụ</label><input name="service" list="svList" value="${esc(p.service)}"><datalist id="svList">${SERVICES.map(s => `<option value="${esc(s)}">`).join('')}</datalist>
+    <label>Tên gói *</label><input name="name" required value="${esc(p.name)}">
+    <div class="two"><div><label>Số giờ</label><input name="hours" type="number" step="0.5" min="0" value="${esc(p.hours)}"></div><div><label>Giá (đ)</label><input name="price" data-money inputmode="numeric" value="${esc(p.price)}"></div></div>
+    <label>Bao gồm</label><input name="desc" value="${esc(p.desc)}">
+    <div class="form-actions">${id ? `<button type="button" class="btn danger" data-act="delPkg" data-id="${id}">Xoá</button>` : ''}<button class="btn">Lưu</button></div>
+  </form>`, body => {
+    const f = $('#f', body);
+    f.onsubmit = e => {
+      e.preventDefault(); const o = formData(f);
+      const data = { service: o.service.trim() || 'Khác', name: o.name.trim(), hours: num(o.hours), price: moneyIn(o.price), desc: o.desc.trim() };
+      if (id) Object.assign(pkgById(id), data); else db.packages.push({ id: uid(), ...data });
+      save(); closeSheet(); rerender();
+    };
+  });
+}
+function pickFile(accept) {
+  return new Promise(res => { const i = document.createElement('input'); i.type = 'file'; i.accept = accept; i.onchange = () => res(i.files[0]); i.click(); });
+}
+async function restore() {
+  const file = await pickFile('.json,application/json'); if (!file) return;
+  let d; try { d = JSON.parse(await file.text()); d = d.data || d; } catch { return alert('File không hợp lệ'); }
+  if (!d || !Array.isArray(d.bookings) && !Array.isArray(d.jobs)) return alert('File không đúng định dạng LamusePTB');
+  const replace = confirm('Bấm OK để THAY THẾ toàn bộ dữ liệu trên máy bằng file này.\nBấm Huỷ để GỘP (thêm các mục chưa có).');
+  if (replace) { db = { ...defaults(), ...d, settings: { ...defaults().settings, ...(d.settings || {}) } }; }
+  else {
+    for (const k of ['packages', 'staff', 'bookings', 'jobs', 'timesheets', 'adjustments', 'payments']) {
+      const ids = new Set(db[k].map(x => x.id));
+      for (const it of d[k] || []) { if (ids.has(it.id)) Object.assign(db[k].find(x => x.id === it.id), it); else db[k].push(it); }
+    }
+  }
+  save(); rerender(); toast(replace ? 'Đã khôi phục dữ liệu' : 'Đã gộp dữ liệu');
+}
+
+/* ============ Nhập file Excel (.xlsx) lịch thuê ============ */
+async function unzip(buf) {
+  const dv = new DataView(buf), u8 = new Uint8Array(buf), dec = new TextDecoder();
+  let eocd = -1;
+  for (let i = buf.byteLength - 22; i >= Math.max(0, buf.byteLength - 65557); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) throw new Error('Không phải file .xlsx');
+  const count = dv.getUint16(eocd + 10, true); let p = dv.getUint32(eocd + 16, true);
+  const files = {};
+  for (let i = 0; i < count; i++) {
+    const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true), nlen = dv.getUint16(p + 28, true), elen = dv.getUint16(p + 30, true), clen = dv.getUint16(p + 32, true), off = dv.getUint32(p + 42, true);
+    files[dec.decode(u8.subarray(p + 46, p + 46 + nlen))] = { method, csize, off };
+    p += 46 + nlen + elen + clen;
+  }
+  return {
+    names: Object.keys(files),
+    async text(name) {
+      const f = files[name]; if (!f) return null;
+      const start = f.off + 30 + dv.getUint16(f.off + 26, true) + dv.getUint16(f.off + 28, true);
+      const data = u8.subarray(start, start + f.csize);
+      if (f.method === 0) return dec.decode(data);
+      const out = await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer();
+      return dec.decode(out);
+    },
+  };
+}
+async function readXlsxRows(file) {
+  const z = await unzip(await file.arrayBuffer());
+  const xml = s => new DOMParser().parseFromString(s, 'application/xml');
+  const ss = [];
+  const sst = await z.text('xl/sharedStrings.xml');
+  if (sst) for (const si of xml(sst).getElementsByTagNameNS('*', 'si')) ss.push([...si.getElementsByTagNameNS('*', 't')].map(t => t.textContent).join(''));
+  const sheetName = z.names.filter(n => /^xl\/worksheets\/sheet\d+\.xml$/.test(n)).sort((a, b) => parseInt(a.match(/\d+/)) - parseInt(b.match(/\d+/)))[0];
+  const doc = xml(await z.text(sheetName));
+  const colIdx = ref => { let n = 0; for (const ch of ref.replace(/\d/g, '')) n = n * 26 + ch.charCodeAt(0) - 64; return n - 1; };
+  const rows = [];
+  for (const r of doc.getElementsByTagNameNS('*', 'row')) {
+    const row = [];
+    for (const c of r.getElementsByTagNameNS('*', 'c')) {
+      const t = c.getAttribute('t'), v = c.getElementsByTagNameNS('*', 'v')[0];
+      let val = '';
+      if (t === 's' && v) val = ss[+v.textContent] ?? '';
+      else if (t === 'inlineStr') val = [...c.getElementsByTagNameNS('*', 't')].map(x => x.textContent).join('');
+      else if (v) val = t === 'str' || t === 'b' ? v.textContent : (isFinite(+v.textContent) ? +v.textContent : v.textContent);
+      row[colIdx(c.getAttribute('r'))] = val;
+    }
+    rows.push(row);
+  }
+  return rows;
+}
+function parseExcelDate(v) {
+  if (typeof v === 'number' && v > 20000) { const d = new Date(Date.UTC(1899, 11, 30) + Math.round(v) * 864e5); return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`; }
+  const m = String(v || '').match(/(\d{1,2})[\/\-.](\d{1,2})(?:[\/\-.](\d{2,4}))?/);
+  if (m) { let y = m[3] ? +m[3] : new Date().getFullYear(); if (y < 100) y += 2000; return `${y}-${pad(+m[2])}-${pad(+m[1])}`; }
+  return '';
+}
+function parseVnTime(v) {
+  const s = String(v || '').toLowerCase().replace(/\s/g, '');
+  const m = s.match(/(\d{1,2})(?:h|:|g)(\d{1,2})?/); if (!m) return { start: '' };
+  const start = `${pad(+m[1])}:${pad(+(m[2] || 0))}`;
+  const m2 = s.slice(m.index + m[0].length).match(/-(\d{1,2})(?:h|:|g)?(\d{1,2})?/);
+  return { start, end: m2 ? `${pad(+m2[1])}:${pad(+(m2[2] || 0))}` : '' };
+}
+async function importXlsx() {
+  const file = await pickFile('.xlsx'); if (!file) return;
+  let rows; try { rows = await readXlsxRows(file); } catch (e) { return alert('Không đọc được file: ' + e.message); }
+  const hi = rows.findIndex(r => r && r.some(c => /T[ÊE]N\s*KH/i.test(String(c || ''))));
+  if (hi < 0) return alert('Không tìm thấy dòng tiêu đề có cột "TÊN KHÁCH HÀNG"');
+  const H = rows[hi].map(c => norm(c));
+  const col = re => H.findIndex(h => re.test(h));
+  const C = { coc: col(/coc/), name: col(/ten khach/), date: col(/ngay/), type: col(/goi/), dur: col(/thoi luong/), loc: col(/dia diem/), time: col(/gio chup/), ps: H.findIndex((h, i) => h === 'ps' && i !== col(/coc/)), nv: H.map((h, i) => /^nv/.test(h) ? i : -1).filter(i => i >= 0) };
+  const existing = new Set(db.bookings.map(b => b.importKey).filter(Boolean));
+  let nB = 0, nJ = 0, nS = 0, skip = 0;
+  const findStaff = name => {
+    const n = norm(name); if (!n) return null;
+    let s = db.staff.find(x => norm(x.name) === n);
+    if (!s) { s = { id: uid(), name: name.trim().replace(/^./, c => c.toUpperCase()), phone: '', note: 'Tạo tự động khi nhập Excel', active: true }; db.staff.push(s); nS++; }
+    return s;
+  };
+  for (const r of rows.slice(hi + 1)) {
+    if (!r) continue;
+    const name = String(r[C.name] ?? '').trim(); const date = parseExcelDate(r[C.date]);
+    if (!name || !date) continue;
+    const tm = parseVnTime(r[C.time]);
+    const key = norm(`${name}|${date}|${tm.start}|${r[C.loc] ?? ''}`);
+    if (existing.has(key)) { skip++; continue; }
+    existing.add(key);
+    const durStr = norm(r[C.dur]); let hours = 0;
+    const dm = durStr.match(/(\d+(?:[.,]\d+)?)\s*tieng/); if (dm) hours = num(dm[1]); else if (/ngay/.test(durStr)) hours = 8;
+    if (!hours && tm.end) hours = hoursBetween(tm.start, tm.end);
+    const pkg = db.packages.find(p => p.service === 'Photobooth' && p.hours === hours);
+    const cocRaw = r[C.coc] ?? ''; const psRaw = C.ps >= 0 ? (r[C.ps] ?? '') : '';
+    const notes = [];
+    if (cocRaw !== '' && typeof cocRaw !== 'number') notes.push('Cọc/PS: ' + cocRaw);
+    if (psRaw !== '') notes.push('PS: ' + psRaw);
+    if (pkg) notes.push('Giá ước tính theo bảng giá');
+    const eventType = String(r[C.type] ?? '').trim() || 'Cưới';
+    const b = {
+      id: uid(), createdAt: Date.now(), importKey: key, customer: name.replace(/[\s-]+$/, ''), phone: '', date, shootTime: tm.start,
+      eventType: EVENT_TYPES.includes(eventType) ? eventType : eventType, packageId: pkg?.id || '', packageName: pkg ? `Photobooth – ${pkg.name}` : (r[C.dur] ? 'Photobooth ' + r[C.dur] : ''),
+      hours, location: String(r[C.loc] ?? '').trim(), price: pkg?.price || 0, extra: 0, discount: 0, deposit: 0, paid: 0,
+      status: date < today() ? 'done' : (cocRaw !== '' ? 'deposit' : 'hold'), note: notes.join(' · '),
+    };
+    // Lịch cũ đã chạy xong: coi như khách đã thanh toán đủ để không báo nợ sai
+    if (b.status === 'done') { b.paid = b.price; b.note = [b.note, 'Dữ liệu cũ – coi như đã thanh toán đủ'].filter(Boolean).join(' · '); }
+    db.bookings.push(b); nB++;
+    const names = C.nv.flatMap(i => String(r[i] ?? '').split(/[+,&\/]| và /i)).map(s => s.trim()).filter(s => s && !/^\d/.test(s));
+    if (names.length) {
+      const staffIds = [...new Set(names.map(findStaff).filter(Boolean).map(s => s.id))];
+      db.jobs.push({ id: uid(), createdAt: Date.now(), bookingId: b.id, date, customer: `${b.eventType} ${b.customer}`, location: b.location, departTime: '', travelHours: db.settings.defaultTravel, shootStart: tm.start, packageHours: hours, shootEnd: tm.end || addHours(tm.start, hours), staffIds, note: '' });
+      nJ++;
+    }
+  }
+  save(); rerender();
+  alert(`Đã nhập ${nB} lịch thuê, tạo ${nJ} job có nhân viên${nS ? `, thêm ${nS} nhân viên mới` : ''}.${skip ? `\nBỏ qua ${skip} dòng đã có.` : ''}\n\nLưu ý: giá được ước tính theo bảng giá Photobooth theo số giờ – hãy kiểm tra lại các lịch có giảm giá/phát sinh.`);
+}
+
+/* ============ Hành động (click) ============ */
+let installPrompt = null;
+const ACTIONS = {
+  jobsMode: d => { ui.jobsMode = d.v; rerender(); },
+  calNav: d => { const [y, m] = ui.calMonth.split('-').map(Number); const n = new Date(y, m - 1 + Number(d.v), 1); ui.calMonth = ymd(n).slice(0, 7); rerender(); },
+  selDay: d => { ui.selDay = d.d; if (d.d.slice(0, 7) !== ui.calMonth) ui.calMonth = d.d.slice(0, 7); rerender(); },
+  newJob: () => jobForm(null),
+  editJob: d => jobForm(d.id),
+  delJob: d => {
+    const n = db.timesheets.filter(t => t.jobId === d.id).length;
+    if (!confirm(`Xoá job này?${n ? `\n(${n} bản chấm công vẫn được giữ lại)` : ''}`)) return;
+    db.jobs = db.jobs.filter(j => j.id !== d.id); db.timesheets.forEach(t => { if (t.jobId === d.id) t.jobId = ''; });
+    save(); closeSheet(); rerender(); toast('Đã xoá job');
+  },
+  shareJob: d => shareText(jobText(db.jobs.find(j => j.id === d.id))),
+  tsFromJob: d => tsFromJob(d.id),
+  jobFromBooking: d => {
+    const b = db.bookings.find(x => x.id === d.id);
+    jobForm(null, { bookingId: b.id, date: b.date, customer: `${b.eventType ? b.eventType + ' ' : ''}${b.customer}`, location: b.location, shootStart: b.shootTime, packageHours: b.hours, shootEnd: addHours(b.shootTime, b.hours) });
+  },
+  gotoJob: d => { const j = db.jobs.find(x => x.id === d.id); ui.selDay = j.date; ui.calMonth = j.date.slice(0, 7); ui.jobsMode = 'cal'; location.hash = '#jobs'; },
+  bkFilter: d => { ui.bkFilter = d.v; rerender(); },
+  newBooking: () => bookingForm(null),
+  editBooking: d => bookingForm(d.id),
+  delBooking: d => { if (!confirm('Xoá lịch thuê này?')) return; db.bookings = db.bookings.filter(b => b.id !== d.id); db.jobs.forEach(j => { if (j.bookingId === d.id) j.bookingId = ''; }); save(); closeSheet(); rerender(); },
+  shareBooking: d => shareText(bookingText(db.bookings.find(b => b.id === d.id))),
+  importXlsx: () => importXlsx(),
+  newTs: () => tsForm(null),
+  editTs: d => tsForm(d.id),
+  delTs: d => { if (!confirm('Xoá bản chấm công này?')) return; db.timesheets = db.timesheets.filter(t => t.id !== d.id); save(); closeSheet(); rerender(); },
+  payRange: d => {
+    const now = new Date();
+    if (d.v === 'this') { ui.payFrom = monthStart(now); ui.payTo = monthEnd(now); }
+    if (d.v === 'prev') { const p = new Date(now.getFullYear(), now.getMonth() - 1, 1); ui.payFrom = monthStart(p); ui.payTo = monthEnd(p); }
+    const base = parseYmd(ui.payFrom);
+    if (d.v === 'h1') { ui.payFrom = monthStart(base); ui.payTo = ymd(new Date(base.getFullYear(), base.getMonth(), 15)); }
+    if (d.v === 'h2') { ui.payFrom = ymd(new Date(base.getFullYear(), base.getMonth(), 16)); ui.payTo = monthEnd(base); }
+    rerender();
+  },
+  payslip: d => openSheet('Phiếu lương', payslipHtml(d.id)),
+  copyPayslip: d => shareText(payslipText(d.id), 'Phiếu lương'),
+  printSheet: () => { document.body.classList.add('printing-sheet'); window.print(); setTimeout(() => document.body.classList.remove('printing-sheet'), 500); },
+  newAdj: d => adjForm(d.id || db.staff.find(s => s.active)?.id),
+  delAdj: d => { if (!confirm('Xoá khoản này?')) return; db.adjustments = db.adjustments.filter(a => a.id !== d.id); save(); closeSheet(); rerender(); },
+  markPaid: d => {
+    const r = payrollData(ui.payFrom, ui.payTo).rows.find(x => x.s.id === d.id);
+    if (!confirm(`Xác nhận đã trả ${money(r.unpaid)} cho ${r.s.name}?`)) return;
+    const now = today();
+    r.ts.forEach(t => { if (!t.paid) { t.paid = true; t.paidAt = now; } });
+    r.adj.forEach(a => { if (!a.paid) { a.paid = true; a.paidAt = now; } });
+    db.payments.push({ id: uid(), staffId: d.id, from: ui.payFrom, to: ui.payTo, amount: r.unpaid, date: now });
+    save(); rerender(); toast('Đã ghi nhận trả lương');
+  },
+  unmarkPaid: d => {
+    if (!confirm('Huỷ trạng thái đã trả lương của nhân viên này trong kỳ?')) return;
+    const r = payrollData(ui.payFrom, ui.payTo).rows.find(x => x.s.id === d.id);
+    r.ts.forEach(t => { t.paid = false; delete t.paidAt; }); r.adj.forEach(a => { a.paid = false; delete a.paidAt; });
+    db.payments = db.payments.filter(p => !(p.staffId === d.id && p.from === ui.payFrom && p.to === ui.payTo));
+    save(); rerender();
+  },
+  exportPayroll: () => exportPayroll(),
+  newStaff: () => staffForm(null),
+  editStaff: d => staffForm(d.id),
+  delStaff: d => {
+    if (db.timesheets.some(t => t.staffId === d.id) || db.jobs.some(j => (j.staffIds || []).includes(d.id))) {
+      if (confirm('Nhân viên này đã có job/chấm công nên không thể xoá (để giữ sổ lương).\nChuyển sang trạng thái "Đã nghỉ"?')) { staffById(d.id).active = false; save(); closeSheet(); rerender(); }
+      return;
+    }
+    if (!confirm('Xoá nhân viên này?')) return;
+    db.staff = db.staff.filter(s => s.id !== d.id); save(); closeSheet(); rerender();
+  },
+  newPkg: () => pkgForm(null),
+  editPkg: d => pkgForm(d.id),
+  delPkg: d => { if (!confirm('Xoá gói này?')) return; db.packages = db.packages.filter(p => p.id !== d.id); save(); closeSheet(); rerender(); },
+  backup: () => download(`LamusePTB_saoluu_${today()}.json`, JSON.stringify({ app: 'LamusePTB', exportedAt: new Date().toISOString(), data: db }, null, 1), 'application/json'),
+  restore: () => restore(),
+  wipe: () => {
+    if (!confirm('XOÁ TOÀN BỘ dữ liệu trên máy này? Hãy sao lưu trước!')) return;
+    if (prompt('Gõ XOA để xác nhận') !== 'XOA') return;
+    db = defaults(); save(); rerender(); toast('Đã xoá dữ liệu');
+  },
+  signOut: () => { if (confirm('Đăng xuất khỏi LamusePTB?')) window.LPTB_cloud?.signOut(); },
+  editUser: d => userForm(d.id),
+  blockUser: async d => {
+    const u = window.LPTB_cloud.users.find(x => x.id === d.id);
+    if (!confirm(`Khoá / từ chối ${u.name || u.email}? Người này sẽ không vào app được nữa.`)) return;
+    await window.LPTB_cloud.setUser(d.id, { status: 'blocked' }); closeSheet(); toast('Đã khoá');
+  },
+  install: async () => { if (!installPrompt) return; installPrompt.prompt(); await installPrompt.userChoice; installPrompt = null; rerender(); },
+};
+document.addEventListener('click', e => {
+  if (e.target.closest('[data-close]')) return closeSheet();
+  const el = e.target.closest('[data-act]'); if (!el) return;
+  const fn = ACTIONS[el.dataset.act]; if (!fn) return;
+  e.preventDefault(); fn(el.dataset, el, e);
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
+$('#btnSettings').onclick = () => { location.hash = '#settings'; };
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installPrompt = e; });
+
+/* ============ Khởi động ============ */
+function applyRoleUI() {
+  const bk = $('.tabbar a[data-tab=bookings]');
+  bk.style.display = isAdmin() ? '' : 'none';
+  $('.tabbar').style.gridTemplateColumns = `repeat(${isAdmin() ? 5 : 4}, 1fr)`;
+  document.body.classList.remove('gate');
+}
+let _rt;
+// Cầu nối cho cloud.js (chế độ trực tuyến)
+window.LPTB = {
+  CLOUD, session, defaults, emptyDb, toast, esc,
+  get db() { return db; }, set db(v) { db = v; },
+  start() { applyRoleUI(); route(); },
+  refresh() { clearTimeout(_rt); _rt = setTimeout(() => { if (!document.body.classList.contains('gate')) route(); }, 120); },
+};
+if (CLOUD) {
+  document.body.classList.add('gate');
+  $('#view').innerHTML = '<div class="empty"><div class="big">⏳</div>Đang kết nối máy chủ...</div>';
+} else {
+  if (!localStorage.getItem(STORE_KEY)) save();
+  route();
+}
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => { }));
+}
