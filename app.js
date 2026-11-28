@@ -8,8 +8,10 @@ const STORE_KEY = 'lamuseptb.v1';
 // Chế độ trực tuyến: bật khi firebase-config.js có apiKey
 const CLOUD = !!(window.LAMUSE_FIREBASE && window.LAMUSE_FIREBASE.apiKey);
 // Phiên đăng nhập (chế độ offline: luôn là chủ/quản lý)
-const session = { role: 'admin', staffId: '', email: '', name: '', uid: '', owner: !CLOUD };
+const session = { role: 'admin', staffId: '', email: '', name: '', uid: '', owner: !CLOUD, canViewPay: false };
 const isAdmin = () => session.role === 'admin';
+// Xem lương / số tiền: chủ, quản lý, hoặc nhân viên được chủ bật quyền "Xem lương"
+const canPay = () => isAdmin() || !!session.canViewPay;
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -156,6 +158,7 @@ const TITLES = { jobs: 'Lịch chạy job', bookings: 'Lịch thuê photobooth',
 function route() {
   let tab = (location.hash || '#jobs').slice(1).split('?')[0];
   if (!isAdmin() && tab === 'bookings') tab = 'jobs';
+  if (!canPay() && tab === 'payroll') tab = 'jobs';
   if (!VIEWS[tab]) tab = 'jobs';
   const fn = VIEWS[tab];
   $$('.tabbar a').forEach(a => a.classList.toggle('active', a.dataset.tab === tab));
@@ -492,9 +495,10 @@ VIEWS.timesheet = () => {
     </div>
     ${isAdmin() ? `<div class="filters" style="grid-template-columns:1fr">${staffSelect('tsStaff', ui.tsStaff, 'Tất cả nhân viên')}</div>` : ''}
     <div class="stats">
-      <div class="stat"><div class="k">Di chuyển + setup</div><div class="v">${fmtH(tH)}</div><div class="tiny muted">× ${money(db.settings.travelRate)}/h</div></div>
-      <div class="stat"><div class="k">Giờ làm</div><div class="v">${fmtH(wH)}</div><div class="tiny muted">× ${money(db.settings.workRate)}/h</div></div>
-      <div class="stat hl" style="grid-column:1/-1"><div class="k">Thành tiền (${list.length} lượt)</div><div class="v money">${money(list.reduce((s, t) => s + tsPay(t), 0))}</div></div>
+      <div class="stat"><div class="k">Di chuyển + setup</div><div class="v">${fmtH(tH)}</div>${canPay() ? `<div class="tiny muted">× ${money(db.settings.travelRate)}/h</div>` : ''}</div>
+      <div class="stat"><div class="k">Giờ làm</div><div class="v">${fmtH(wH)}</div>${canPay() ? `<div class="tiny muted">× ${money(db.settings.workRate)}/h</div>` : ''}</div>
+      ${canPay() ? `<div class="stat hl" style="grid-column:1/-1"><div class="k">Thành tiền (${list.length} lượt)</div><div class="v money">${money(list.reduce((s, t) => s + tsPay(t), 0))}</div></div>`
+      : `<div class="stat" style="grid-column:1/-1"><div class="k">Số lượt chấm công</div><div class="v">${list.length}</div></div>`}
     </div>
     ${pending.length ? `<div class="card" style="border-color:#ffe0b2;background:#fffaf2"><b>⚠️ ${pending.length} job đã chạy chưa chấm công</b>
       ${pending.map(j => `<div class="row between mt"><span class="small">${fmtDM(j.date)} · ${esc(j.customer || j.location)}</span><button class="btn sm" data-act="tsFromJob" data-id="${j.id}">Chấm công</button></div>`).join('')}</div>` : ''}
@@ -510,7 +514,7 @@ function tsCard(t) {
   const j = t.jobId ? db.jobs.find(x => x.id === t.jobId) : null;
   return `<div class="card" data-act="editTs" data-id="${t.id}" style="cursor:pointer">
     <div class="row between"><div><b>${esc(staffName(t.staffId))}</b> <span class="muted small">· ${fmtDate(t.date)}</span></div>
-      <div class="money bold">${money(tsPay(t))}</div></div>
+      ${canPay() ? `<div class="money bold">${money(tsPay(t))}</div>` : ''}</div>
     <div class="small muted">${j ? '📸 ' + esc(j.customer || j.location) : (t.note ? '📝 ' + esc(t.note) : 'Không gắn job')}</div>
     <div class="small">🚗 ${fmtH(t.travelHours)} di chuyển + setup · ⏰ ${fmtH(t.workHours)} làm ${t.workStart ? `(${esc(t.workStart)}–${esc(t.workEnd)})` : ''}
       ${t.paid ? '<span class="chip ok">Đã trả</span>' : ''}</div>
@@ -530,10 +534,10 @@ function tsForm(id, preset = {}) {
       <div><label>Ngày làm *</label><input type="date" name="date" required value="${esc(t.date)}"></div>
       <div><label>Job</label><select name="jobId"><option value="">— Không —</option>${jobs.map(j => `<option value="${j.id}" ${j.id === t.jobId ? 'selected' : ''}>${fmtDM(j.date)} · ${esc(j.customer || j.location)}</option>`).join('')}</select></div>
     </div>
-    <label>Thời gian di chuyển + setup máy (giờ) – ${money(db.settings.travelRate)}/giờ</label>
+    <label>Thời gian di chuyển + setup máy (giờ)${canPay() ? ' – ' + money(db.settings.travelRate) + '/giờ' : ''}</label>
     <input type="number" name="travelHours" step="0.25" min="0" inputmode="decimal" value="${esc(t.travelHours)}">
     <div class="hint">Tính cả đi + về + setup/dọn máy. VD: 1,5 = 1 tiếng 30 phút.</div>
-    <label>Giờ làm (chụp) – ${money(db.settings.workRate)}/giờ</label>
+    <label>Giờ làm (chụp)${canPay() ? ' – ' + money(db.settings.workRate) + '/giờ' : ''}</label>
     <div class="three">
       <div><input type="time" name="workStart" value="${esc(t.workStart)}"><div class="hint">Bắt đầu</div></div>
       <div><input type="time" name="workEnd" value="${esc(t.workEnd)}"><div class="hint">Kết thúc</div></div>
@@ -550,7 +554,9 @@ function tsForm(id, preset = {}) {
     const f = $('#f', body);
     const calc = () => {
       const p = num(f.travelHours.value) * db.settings.travelRate + num(f.workHours.value) * db.settings.workRate;
-      $('#calc', body).innerHTML = `${fmtH(f.travelHours.value)} × ${money(db.settings.travelRate)} + ${fmtH(f.workHours.value)} × ${money(db.settings.workRate)} = <b class="money">${money(p)}</b>`;
+      $('#calc', body).innerHTML = canPay()
+        ? `${fmtH(f.travelHours.value)} × ${money(db.settings.travelRate)} + ${fmtH(f.workHours.value)} × ${money(db.settings.workRate)} = <b class="money">${money(p)}</b>`
+        : `Tổng: <b>${fmtH(num(f.travelHours.value) + num(f.workHours.value))}</b> (di chuyển + setup ${fmtH(f.travelHours.value)}, làm ${fmtH(f.workHours.value)})`;
     };
     const setH = () => { if (f.workStart.value && f.workEnd.value) f.workHours.value = hoursBetween(f.workStart.value, f.workEnd.value); calc(); };
     f.workStart.addEventListener('change', setH); f.workEnd.addEventListener('change', setH);
@@ -807,7 +813,7 @@ function accessCard() {
     <div class="small muted mb">Ai muốn dùng app phải đăng ký tài khoản, sau đó bạn duyệt ở đây. Người chưa duyệt không xem được dữ liệu.</div>
     ${us.map(u => `<div class="row between" style="padding:8px 0;border-bottom:1px solid var(--line)">
       <div class="grow"><b>${esc(u.name || '(chưa đặt tên)')}</b> <span class="chip ${USER_STATUS[u.status]?.c}">${USER_STATUS[u.status]?.t || u.status}</span><br>
-        <span class="tiny muted">${esc(u.email)} · ${esc(ROLE_NAMES[u.role] || '')}${u.staffId ? ' · ' + esc(staffName(u.staffId)) : ''}</span></div>
+        <span class="tiny muted">${esc(u.email)} · ${esc(ROLE_NAMES[u.role] || '')}${u.staffId ? ' · ' + esc(staffName(u.staffId)) : ''}${u.role === 'staff' && u.status === 'approved' ? (u.canViewPay ? ' · 💰 được xem lương' : ' · 🔒 khoá lương') : ''}</span></div>
       ${u.id === session.uid ? '<span class="tiny muted">Bạn</span>' : `<button class="btn sm ${u.status === 'pending' ? '' : 'light'}" data-act="editUser" data-id="${u.id}">${u.status === 'pending' ? 'Duyệt' : 'Sửa'}</button>`}
     </div>`).join('') || '<div class="small muted">Chưa có ai đăng ký.</div>'}
   </div>`;
@@ -831,18 +837,25 @@ function userForm(uid) {
     <label>Gắn với hồ sơ nhân viên</label>
     <select name="staffId"><option value="">— Không gắn —</option>${db.staff.map(s => `<option value="${s.id}" ${s.id === sel ? 'selected' : ''}>${esc(s.name)}${s.phone ? ' · ' + esc(s.phone) : ''}</option>`).join('')}
       <option value="__new">➕ Tạo hồ sơ mới: ${esc(u.name || u.email)}</option></select>
-    <div class="hint">Bắt buộc với nhân viên để chấm công & xem lương đúng người.</div>
+    <div class="hint">Bắt buộc với nhân viên để chấm công đúng người.</div>
+    <div id="payBox">
+      <label>Phần lương</label>
+      <div class="checks" style="grid-template-columns:1fr"><label><input type="checkbox" name="canViewPay" ${u.canViewPay ? 'checked' : ''}> 💰 Cho phép xem lương của chính mình</label></div>
+      <div class="hint">Mặc định KHOÁ: nhân viên không thấy tab Lương và không thấy số tiền nào, chỉ chấm giờ. Không bao giờ xem được lương người khác.</div>
+    </div>
     <div class="form-actions">
       ${u.status !== 'blocked' ? `<button type="button" class="btn danger" data-act="blockUser" data-id="${uid}">${u.status === 'pending' ? 'Từ chối' : 'Khoá'}</button>` : ''}
       <button class="btn" type="submit">${u.status === 'approved' ? 'Lưu' : 'Duyệt cho vào app'}</button>
     </div></form>`, body => {
     const f = $('#f', body);
+    const togglePay = () => { $('#payBox', body).style.display = f.role.value === 'staff' ? '' : 'none'; };
+    f.role.addEventListener('change', togglePay); togglePay();
     f.onsubmit = async e => {
       e.preventDefault(); const o = formData(f);
       let staffId = o.staffId;
       if (staffId === '__new') { const s = { id: uid_(), name: u.name || u.email.split('@')[0], phone: u.phone || '', note: '', active: true }; db.staff.push(s); save(); staffId = s.id; }
       if (o.role === 'staff' && !staffId && !confirm('Chưa gắn hồ sơ nhân viên – người này sẽ không chấm công được. Vẫn duyệt?')) return;
-      await window.LPTB_cloud.setUser(uid, { status: 'approved', role: o.role, staffId });
+      await window.LPTB_cloud.setUser(uid, { status: 'approved', role: o.role, staffId, canViewPay: o.role === 'staff' && !!o.canViewPay });
       closeSheet(); toast('Đã duyệt ' + (u.name || u.email));
     };
   });
@@ -1143,9 +1156,9 @@ window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); instal
 
 /* ============ Khởi động ============ */
 function applyRoleUI() {
-  const bk = $('.tabbar a[data-tab=bookings]');
-  bk.style.display = isAdmin() ? '' : 'none';
-  $('.tabbar').style.gridTemplateColumns = `repeat(${isAdmin() ? 5 : 4}, 1fr)`;
+  $('.tabbar a[data-tab=bookings]').style.display = isAdmin() ? '' : 'none';
+  $('.tabbar a[data-tab=payroll]').style.display = canPay() ? '' : 'none';
+  $('.tabbar').style.gridTemplateColumns = `repeat(${$$('.tabbar a').filter(a => a.style.display !== 'none').length}, 1fr)`;
   document.body.classList.remove('gate');
 }
 let _rt;

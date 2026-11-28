@@ -20,7 +20,8 @@ service cloud.firestore {
     match /users/{uid} {
       allow read: if isAdmin() || (signedIn() && request.auth.uid == uid);
       allow create: if signedIn() && request.auth.uid == uid && (isOwner() || (
-        request.resource.data.status == 'pending' && request.resource.data.role == 'staff' && request.resource.data.staffId == ''));
+        request.resource.data.status == 'pending' && request.resource.data.role == 'staff' && request.resource.data.staffId == ''
+        && !request.resource.data.keys().hasAny(['canViewPay'])));
       allow update, delete: if isAdmin();
     }
 
@@ -42,8 +43,9 @@ service cloud.firestore {
       allow delete: if isAdmin() || (mine(resource.data) && resource.data.paid == false);
     }
 
-    // Thưởng/tạm ứng, lịch sử trả lương: nhân viên chỉ xem của mình
-    match /adjustments/{id} { allow read: if isAdmin() || mine(resource.data); allow write: if isAdmin(); }
-    match /payments/{id}    { allow read: if isAdmin() || mine(resource.data); allow write: if isAdmin(); }
+    // Thưởng/tạm ứng, lịch sử trả lương: KHOÁ với nhân viên, trừ khi chủ bật quyền "Xem lương" (canViewPay)
+    function canViewPay() { return approved() && me().get('canViewPay', false) == true; }
+    match /adjustments/{id} { allow read: if isAdmin() || (canViewPay() && mine(resource.data)); allow write: if isAdmin(); }
+    match /payments/{id}    { allow read: if isAdmin() || (canViewPay() && mine(resource.data)); allow write: if isAdmin(); }
   }
 }

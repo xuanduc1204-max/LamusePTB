@@ -124,7 +124,7 @@ async function main() {
     let firstKey = null;
     unsubs.push(F.onSnapshot(ref, s => {
       const u = s.data(); if (!u) return;
-      const key = `${u.status}|${u.role}|${u.staffId || ''}`;
+      const key = `${u.status}|${u.role}|${u.staffId || ''}|${!!u.canViewPay}`;
       if (firstKey === null) { firstKey = key; enter(user, u, isOwner); }
       else if (key !== firstKey) location.reload();
     }, e => console.error(e)));
@@ -142,7 +142,7 @@ async function main() {
         '<button class="btn ghost block" id="outBtn">Đăng xuất</button>');
       return bindOut();
     }
-    Object.assign(L.session, { uid: user.uid, email: user.email, name: u.name || user.displayName || '', role: u.role === 'admin' ? 'admin' : 'staff', staffId: u.staffId || '', owner: isOwner });
+    Object.assign(L.session, { uid: user.uid, email: user.email, name: u.name || user.displayName || '', role: u.role === 'admin' ? 'admin' : 'staff', staffId: u.staffId || '', owner: isOwner, canViewPay: !!u.canViewPay });
     isAdminUser = L.session.role === 'admin';
     subscribe(u);
   }
@@ -169,7 +169,8 @@ async function main() {
       if (!admin && col === 'bookings') continue;
       let q;
       if (!admin && OWN_COLS.includes(col)) {
-        if (!u.staffId) { L.db[col] = []; continue; }
+        // Thưởng/tạm ứng/lịch sử trả lương chỉ tải khi được bật quyền "Xem lương"
+        if (!u.staffId || (col !== 'timesheets' && !u.canViewPay)) { L.db[col] = []; continue; }
         q = F.query(F.collection(fs, col), F.where('staffId', '==', u.staffId));
       } else q = F.collection(fs, col);
       subscribed.push(col); waiting.add(col);

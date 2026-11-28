@@ -20,7 +20,7 @@ và vẫn dùng được khi mất mạng.
 1. Tạo tài khoản trên https://github.com (miễn phí).
 2. Bấm **New repository**, đặt tên `LamusePTB`, chọn **Public**, bấm **Create**.
 3. Bấm **uploading an existing file**, kéo **toàn bộ nội dung thư mục `LamusePTB`** vào (gồm `index.html`, `app.js`,
-   `cloud.js`, `firebase-config.js`, `firestore.rules`, `styles.css`, `sw.js`, `manifest.webmanifest`, thư mục `icons`), rồi bấm **Commit changes**.
+   `cloud.js`, `firebase-config.js`, `firestore.rules`, `styles.css`, `sw.js`, `manifest.webmanifest` và 3 file icon `.png`), rồi bấm **Commit changes**.
 4. Vào **Settings → Pages → Branch: `main` / `(root)` → Save**.
 5. Sau khoảng 1 phút, app chạy ở địa chỉ: `https://<tên-github>.github.io/LamusePTB/`. Gửi link này cho nhân viên.
 
