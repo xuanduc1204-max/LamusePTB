@@ -44,8 +44,15 @@ function gate(html) {
 }
 function msgScreen(title, body, buttons = '') {
   gate(`<div class="auth card"><img class="logo-big" src="icon-512.png" alt="">
-    <h2>${title}</h2><div class="sub">${body}</div>${buttons}</div>`);
+    <h2>${title}</h2><div class="sub">${body}</div>${buttons}
+    <div class="mt" style="text-align:center"><a class="link small" href="javascript:void 0" data-help>📖 Hướng dẫn sử dụng</a></div></div>`);
 }
+// Mở hướng dẫn kể cả khi chưa đăng nhập
+document.addEventListener('click', e => {
+  if (!e.target.closest('[data-help]')) return;
+  e.preventDefault();
+  if (typeof window.openSheet === 'function' && typeof window.helpHtml === 'function') window.openSheet('📖 Hướng dẫn sử dụng', window.helpHtml());
+});
 
 if (L && L.CLOUD) main().catch(e => {
   console.error(e);
@@ -214,6 +221,7 @@ async function main() {
       <div class="mt"><a class="link small" href="javascript:void 0" id="forgot">Quên mật khẩu?</a></div>
       <div class="or">— hoặc —</div>
       <button class="btn google" id="gBtn" type="button"><b style="color:#4285f4">G</b>&nbsp; Tiếp tục với Google</button>
+      <div class="mt" style="text-align:center"><a class="link small" href="javascript:void 0" data-help>📖 Hướng dẫn sử dụng cho nhân viên</a></div>
     </div>`);
     const f = document.getElementById('authForm');
     document.querySelectorAll('#modeSeg button').forEach(b => b.onclick = () => {

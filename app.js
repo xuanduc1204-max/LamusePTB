@@ -8,7 +8,8 @@ const STORE_KEY = 'lamuseptb.v1';
 // Chế độ trực tuyến: bật khi firebase-config.js có apiKey
 const CLOUD = !!(window.LAMUSE_FIREBASE && window.LAMUSE_FIREBASE.apiKey);
 // Phiên đăng nhập (chế độ offline: luôn là chủ/quản lý)
-const session = { role: 'admin', staffId: '', email: '', name: '', uid: '', owner: !CLOUD, canViewPay: false };
+// Chế độ trực tuyến: chưa đăng nhập thì coi như nhân viên (không thấy số tiền) cho tới khi cloud.js xác nhận quyền
+const session = { role: CLOUD ? 'staff' : 'admin', staffId: '', email: '', name: '', uid: '', owner: !CLOUD, canViewPay: false };
 const isAdmin = () => session.role === 'admin';
 // Xem lương / số tiền: chủ, quản lý, hoặc nhân viên được chủ bật quyền "Xem lương"
 const canPay = () => isAdmin() || !!session.canViewPay;
@@ -38,7 +39,57 @@ const monthStart = (d = new Date()) => ymd(new Date(d.getFullYear(), d.getMonth(
 const monthEnd = (d = new Date()) => ymd(new Date(d.getFullYear(), d.getMonth() + 1, 0));
 const inRange = (d, from, to) => (!from || d >= from) && (!to || d <= to);
 const telLink = p => p ? `<a class="link" href="tel:${esc(p.replace(/\s/g, ''))}">${esc(p)}</a>` : '<span class="muted">chưa có SĐT</span>';
-const mapLink = loc => loc ? `<a class="link" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(loc)}">${esc(loc)}</a>` : '';
+/* ---- Google Maps (tiếng Việt). Địa chỉ có thể là chữ hoặc link Google Maps dán vào ---- */
+const isUrl = s => /^https?:\/\//i.test(String(s || '').trim());
+const mapsSearchUrl = loc => isUrl(loc) ? String(loc).trim() : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(loc)}&hl=vi`;
+const mapsDirUrl = loc => isUrl(loc) ? String(loc).trim() : `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(loc)}&travelmode=driving&hl=vi`;
+const mapsEmbed = loc => (!loc || isUrl(loc)) ? '' :
+  `<iframe class="map-embed" loading="lazy" referrerpolicy="no-referrer-when-downgrade" src="https://maps.google.com/maps?q=${encodeURIComponent(loc)}&hl=vi&gl=vn&z=15&output=embed"></iframe>`;
+const mapLink = loc => loc
+  ? `<a class="link" target="_blank" rel="noopener" href="${esc(mapsSearchUrl(loc))}">${isUrl(loc) ? 'Xem bản đồ' : esc(loc)}</a> · <a class="link" target="_blank" rel="noopener" href="${esc(mapsDirUrl(loc))}">🧭 Chỉ đường</a>`
+  : '';
+/* ---- Phát sinh giờ chụp & backdrop ---- */
+const OVERTIME_OPTS = [[0, 'Không'], [0.5, '30 phút'], [1, '1 tiếng'], [1.5, '1 tiếng 30'], [2, '2 tiếng']];
+const otLabel = h => (OVERTIME_OPTS.find(o => o[0] === num(h)) || [0, fmtH(h)])[1];
+const BACKDROPS = [
+  { k: 'be', n: 'Be', c: '#e9dcc0' }, { k: 'naube', n: 'Nâu be', c: '#a8865f' }, { k: 'xanhcom', n: 'Xanh cốm', c: '#a6c77a' },
+  { k: 'do', n: 'Đỏ', c: '#b3261e' }, { k: 'navy', n: 'Xanh navy', c: '#1f2d4d' },
+];
+const bdByKey = k => BACKDROPS.find(b => b.k === k);
+const bdChips = keys => (keys || []).map(bdByKey).filter(Boolean)
+  .map(b => `<span class="bd-chip"><i style="background:${b.c}"></i>${esc(b.n)}</span>`).join(' ');
+// Đọc màu backdrop từ chữ (trang tính): "be, đỏ", "Nâu be + navy"…
+function bdFromText(text) {
+  let s = ' ' + norm(text).replace(/[^a-z0-9]+/g, ' ') + ' ';
+  const out = [];
+  for (const [k, re] of [['naube', / nau be /], ['xanhcom', / (xanh )?com /], ['navy', / (xanh )?navy /], ['do', / do /], ['be', / be /]]) {
+    if (re.test(s)) { out.push(k); s = s.replace(re, ' '); }
+  }
+  return out;
+}
+const overtimeSelect = (name, val) => `<div class="seg ot-seg" data-name="${name}">${OVERTIME_OPTS.map(([v, l]) =>
+  `<button type="button" data-v="${v}" class="${num(val) === v ? 'on' : ''}">${l}</button>`).join('')}</div><input type="hidden" name="${name}" value="${num(val)}">`;
+const backdropChecks = (name, selected = []) => `<div class="checks bd-checks">${BACKDROPS.map(b =>
+  `<label><input type="checkbox" name="${name}" value="${b.k}" ${selected.includes(b.k) ? 'checked' : ''}><i class="bd-dot" style="background:${b.c}"></i>${esc(b.n)}</label>`).join('')}</div>`;
+function bindSeg(body) {
+  $$('.ot-seg', body).forEach(seg => {
+    const inp = $(`input[name="${seg.dataset.name}"]`, body);
+    $$('button', seg).forEach(b => b.onclick = () => {
+      $$('button', seg).forEach(x => x.classList.toggle('on', x === b)); inp.value = b.dataset.v;
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  });
+}
+// Ô địa chỉ có bản đồ xem trước + nút mở Google Maps
+function bindMapPreview(input, box) {
+  let t;
+  const upd = () => {
+    const v = input.value.trim();
+    box.innerHTML = v ? `<div class="small mt">${mapLink(v)}</div>${mapsEmbed(v)}` : '<div class="hint">Nhập địa chỉ hoặc dán link Google Maps – app tự gắn bản đồ & chỉ đường.</div>';
+  };
+  input.addEventListener('input', () => { clearTimeout(t); t = setTimeout(upd, 700); });
+  upd();
+}
 
 function toast(msg) {
   const t = $('#toast'); t.textContent = msg; t.classList.remove('hidden');
@@ -88,7 +139,7 @@ const ADJ_TYPES = { bonus: 'Thưởng / phụ cấp', deduct: 'Phạt / trừ', 
 function defaults() {
   return {
     version: 1,
-    settings: { bizName: 'Lamuse Photobooth', phone: '', address: '', travelRate: 25000, workRate: 50000, defaultTravel: 1 },
+    settings: { bizName: 'Lamuse Photobooth', phone: '', address: '', travelRate: 25000, workRate: 50000, defaultTravel: 1, setupHours: 1, backdropPrice: 500000 },
     packages: DEFAULT_PACKAGES.map(p => ({ id: uid(), ...p })),
     staff: DEFAULT_STAFF.map(n => ({ id: uid(), name: n, phone: '', note: '', active: true })),
     bookings: [], jobs: [], timesheets: [], adjustments: [], payments: [], schedule: [],
@@ -102,6 +153,7 @@ function buildSchedule() {
   return db.bookings.filter(b => b.status !== 'cancel').map(b => ({
     id: b.id, date: b.date, shootTime: b.shootTime || '', hours: b.hours || 0, location: b.location || '',
     eventType: b.eventType || '', packageName: b.packageName || '', customer: b.customer || '', status: b.status,
+    overtime: num(b.overtime), backdrops: b.backdrops || [],
   }));
 }
 // Nguồn lịch thuê hiển thị trên lịch: chủ/quản lý dùng bản đầy đủ, nhân viên dùng bản rút gọn
@@ -129,7 +181,7 @@ function save() {
 const staffById = id => db.staff.find(s => s.id === id);
 const staffName = id => staffById(id)?.name || '(đã xoá)';
 const pkgById = id => db.packages.find(p => p.id === id);
-const bookingTotal = b => moneyIn(b.price) + moneyIn(b.extra) - moneyIn(b.discount);
+const bookingTotal = b => moneyIn(b.price) + moneyIn(b.extra) + moneyIn(b.backdropFee) - moneyIn(b.discount);
 const tsPay = t => num(t.travelHours) * db.settings.travelRate + num(t.workHours) * db.settings.workRate;
 const adjSign = a => (a.type === 'bonus' ? 1 : -1) * moneyIn(a.amount);
 
@@ -166,7 +218,7 @@ function bindMoney(inp) {
 const formData = f => { const fd = new FormData(f); const o = Object.fromEntries(fd); o._all = k => fd.getAll(k); return o; };
 
 /* ============ Router ============ */
-const TITLES = { jobs: 'Lịch chạy job', bookings: 'Lịch thuê photobooth', timesheet: 'Chấm công', payroll: 'Tính lương & kế toán', staff: 'Nhân viên', settings: 'Cài đặt' };
+const TITLES = { jobs: 'Lịch chạy job', bookings: 'Lịch thuê photobooth', timesheet: 'Chấm công', payroll: 'Tính lương & kế toán', staff: 'Nhân viên', settings: 'Cài đặt', help: 'Hướng dẫn sử dụng' };
 function route() {
   let tab = (location.hash || '#jobs').slice(1).split('?')[0];
   if (!isAdmin() && tab === 'bookings') tab = 'jobs';
@@ -195,7 +247,8 @@ function jobCard(j) {
       <div class="grow">
         <div class="row between"><h3>${esc(j.customer || 'Job')}</h3>${jobHasTs(j) ? '<span class="chip ok">Đã chấm công</span>' : (j.date <= today() ? '<span class="chip warn">Chưa chấm công</span>' : '')}</div>
         <div class="small">📍 ${mapLink(j.location) || '<span class="muted">chưa có địa điểm</span>'}</div>
-        <div class="small">📸 Chụp: <b>${esc(j.shootStart || '--:--')} – ${esc(j.shootEnd || '--:--')}</b> · Gói ${fmtH(j.packageHours)}</div>
+        <div class="small">📸 Chụp: <b>${esc(j.shootStart || '--:--')} – ${esc(j.shootEnd || '--:--')}</b> · Gói ${fmtH(j.packageHours)}${num(j.overtime) ? ` · <span class="chip warn">+ PS ${otLabel(j.overtime)}</span>` : ''}</div>
+        ${(j.backdrops || []).length ? `<div class="small">🎨 Backdrop: ${bdChips(j.backdrops)}</div>` : ''}
         <div class="small">🚗 Xuất phát: <b>${esc(j.departTime || '--:--')}</b> · Di chuyển + setup ${fmtH(j.travelHours)}</div>
         <div class="small">👥 ${jobStaffLine(j)}</div>
         ${bk ? `<div class="small muted">🧾 ${esc(bk.packageName || '')} · ${esc(bk.eventType || '')}</div>` : ''}
@@ -212,7 +265,8 @@ function jobCard(j) {
 function bookingMini(b) {
   return `<div class="card" style="border-left:4px solid #d39b3a">
     <div class="row between"><h3>${esc(b.customer)}</h3><span class="chip ${BK_STATUS[b.status]?.c}">${BK_STATUS[b.status]?.t}</span></div>
-    <div class="small">🧾 ${esc(b.packageName || '')} · ${esc(b.eventType || '')} · ${esc(b.shootTime || '')}</div>
+    <div class="small">🧾 ${esc(b.packageName || '')} · ${esc(b.eventType || '')} · ${esc(b.shootTime || '')}${num(b.overtime) ? ` · <span class="chip warn">+ PS ${otLabel(b.overtime)}</span>` : ''}</div>
+    ${(b.backdrops || []).length ? `<div class="small">🎨 Backdrop: ${bdChips(b.backdrops)}</div>` : ''}
     <div class="small">📍 ${mapLink(b.location)}</div>
     ${isAdmin() ? `<div class="btns mt"><button class="btn sm" data-act="jobFromBooking" data-id="${b.id}">+ Tạo job từ lịch thuê</button></div>`
       : '<div class="small muted mt">⏳ Lịch khách đã book – chưa xếp nhân viên</div>'}
@@ -254,6 +308,7 @@ function sheetEntries() {
       customer: String(r.customer || '').replace(/[\s-]+$/, ''), eventType: r.type || '', location: r.location || '',
       hours, shootTime: tm.start || '', shootEnd: tm.end || (tm.start && hours ? addHours(tm.start, hours) : ''),
       staffNames: names, staffIds: staffIdsFromNames(r.staff),
+      overtime: round2(num(r.psMin) / 60), backdrops: bdFromText(r.backdrop || ''),
     };
   }).filter(Boolean);
   _seKey = key; return _seCache;
@@ -303,7 +358,8 @@ function sheetCard(e) {
       <div class="grow">
         <div class="row between"><h3>${esc(e.eventType ? e.eventType + ' ' : '')}${esc(e.customer)}</h3>${done ? '<span class="chip ok">Đã chấm công</span>' : (e.date <= today() && canTs ? '<span class="chip warn">Chưa chấm công</span>' : '')}</div>
         <div class="small">📍 ${mapLink(e.location) || '<span class="muted">chưa có địa điểm</span>'}</div>
-        <div class="small">📸 Chụp: <b>${esc(e.shootTime || '--:--')} – ${esc(e.shootEnd || '--:--')}</b>${e.hours ? ' · Gói ' + fmtH(e.hours) : ''}</div>
+        <div class="small">📸 Chụp: <b>${esc(e.shootTime || '--:--')} – ${esc(e.shootEnd || '--:--')}</b>${e.hours ? ' · Gói ' + fmtH(e.hours) : ''}${e.overtime ? ` · <span class="chip warn">+ PS ${otLabel(e.overtime)}</span>` : ''}</div>
+        ${e.backdrops.length ? `<div class="small">🎨 Backdrop: ${bdChips(e.backdrops)}</div>` : ''}
         <div class="small">👥 ${staffLine}</div>
         <div class="btns mt">
           ${canTs ? `<button class="btn sm light" data-act="tsFromSheet" data-id="${e.id}">⏱ Chấm công</button>` : ''}
@@ -319,26 +375,19 @@ function sheetText(e) {
 🗓 ${fmtDate(e.date)}
 👰 ${e.eventType ? e.eventType + ' ' : ''}${e.customer}
 📍 ${e.location}
-⏰ Giờ chụp: ${e.shootTime || '--:--'} – ${e.shootEnd || '--:--'}${e.hours ? ` (gói ${fmtH(e.hours)})` : ''}
+⏰ Giờ chụp: ${e.shootTime || '--:--'} – ${e.shootEnd || '--:--'}${e.hours ? ` (gói ${fmtH(e.hours)})` : ''}${e.overtime ? ` + phát sinh ${otLabel(e.overtime)}` : ''}${e.backdrops.length ? `\n🎨 Backdrop: ${e.backdrops.map(k => bdByKey(k).n).join(', ')}` : ''}
+🧭 Chỉ đường: ${e.location ? mapsDirUrl(e.location) : ''}
 👥 Nhân viên: ${(staff.length ? staff : e.staffNames).join(', ') || '(chưa xếp)'}`;
 }
 function tsFromSheet(id) {
   const e = sheetEntries().find(x => x.id === id); if (!e) return toast('Không tìm thấy lịch này – bấm Làm mới');
-  const base = { date: e.date, jobId: '', sheetKey: e.id, travelHours: db.settings.defaultTravel, workStart: e.shootTime, workEnd: e.shootEnd,
-    workHours: hoursBetween(e.shootTime, e.shootEnd) || e.hours, note: `${e.eventType ? e.eventType + ' ' : ''}${e.customer}${e.location ? ' – ' + e.location : ''}` };
-  let sids = e.staffIds.filter(s => isAdmin() || s === session.staffId);
-  if (!isAdmin() && !sids.length && canClockSheet(e)) sids = [session.staffId]; // lịch chưa ghi tên NV → chấm cho chính mình
-  if (!sids.length) return tsForm(null, base); // chủ: lịch chưa ghi tên NV → chọn người chấm công
-  let added = 0;
-  for (const sid of sids) {
-    if (db.timesheets.some(t => t.sheetKey === e.id && t.staffId === sid)) continue;
-    db.timesheets.push({ id: uid(), createdAt: Date.now(), paid: false, staffId: sid, ...base }); added++;
-  }
-  save();
-  if (e.date < ui.tsFrom) ui.tsFrom = monthStart(parseYmd(e.date));
-  if (e.date > ui.tsTo) ui.tsTo = monthEnd(parseYmd(e.date));
-  toast(added ? `Đã chấm công ${added} nhân viên – kiểm tra & sửa giờ nếu có phát sinh` : 'Lịch này đã được chấm công');
-  if (location.hash !== '#timesheet') location.hash = '#timesheet'; else rerender();
+  if (!isAdmin()) { const mine = db.timesheets.find(t => t.sheetKey === e.id && t.staffId === session.staffId); if (mine) return tsForm(mine.id); }
+  const nextStaff = isAdmin() ? e.staffIds.find(s => !db.timesheets.some(t => t.sheetKey === e.id && t.staffId === s)) : session.staffId;
+  tsForm(null, {
+    ...(nextStaff ? { staffId: nextStaff } : {}), date: e.date, jobId: '', sheetKey: e.id, location: e.location, fromSchedule: true,
+    workStart: e.shootTime, workEnd: e.shootEnd, baseHours: hoursBetween(e.shootTime, e.shootEnd) || e.hours, overtime: e.overtime,
+    note: `${e.eventType ? e.eventType + ' ' : ''}${e.customer}${e.location && !isUrl(e.location) ? ' – ' + e.location : ''}`,
+  });
 }
 // Toàn bộ lịch hiển thị (giống nhau cho chủ & nhân viên): trang tính + job trong app + lịch thuê chưa có job
 function calendarItems() {
@@ -411,7 +460,7 @@ function staffChecks(selected = [], date = '', exceptJobId = '') {
 function jobForm(id, preset = {}) {
   const j = id ? { ...db.jobs.find(x => x.id === id) } : {
     date: ui.selDay || today(), customer: '', location: '', departTime: '', travelHours: db.settings.defaultTravel,
-    shootStart: '', packageHours: 2, shootEnd: '', staffIds: [], note: '', bookingId: '', ...preset,
+    shootStart: '', packageHours: 2, shootEnd: '', staffIds: [], note: '', bookingId: '', overtime: 0, backdrops: [], ...preset,
   };
   const bks = db.bookings.filter(b => b.status !== 'cancel' && (b.date >= today() || b.id === j.bookingId)).sort(byDate);
   const html = `<form class="form" id="f">
@@ -421,16 +470,19 @@ function jobForm(id, preset = {}) {
       <div><label>Ngày *</label><input type="date" name="date" required value="${esc(j.date)}"></div>
       <div><label>Khách / tên job</label><input name="customer" value="${esc(j.customer)}" placeholder="VD: Cưới Hoài Phương"></div>
     </div>
-    <label>Địa điểm *</label><input name="location" required value="${esc(j.location)}" placeholder="VD: Sảnh Giao tế T2">
+    <label>Địa điểm * (địa chỉ hoặc link Google Maps)</label><input name="location" required value="${esc(j.location)}" placeholder="VD: Sảnh Giao tế T2, Vinh">
+    <div id="mapBox"></div>
     <div class="two">
       <div><label>Giờ xuất phát (di chuyển)</label><input type="time" name="departTime" value="${esc(j.departTime)}"></div>
-      <div><label>Di chuyển + setup (giờ)</label><input type="number" step="0.25" min="0" inputmode="decimal" name="travelHours" value="${esc(j.travelHours)}"></div>
+      <div><label>Di chuyển + setup dự kiến (giờ)</label><input type="number" step="0.25" min="0" inputmode="decimal" name="travelHours" value="${esc(j.travelHours)}"></div>
     </div>
     <div class="three">
       <div><label>Giờ chụp</label><input type="time" name="shootStart" value="${esc(j.shootStart)}"></div>
       <div><label>Gói khách book (giờ)</label><input type="number" step="0.5" min="0" inputmode="decimal" name="packageHours" value="${esc(j.packageHours)}"></div>
       <div><label>Kết thúc</label><input type="time" name="shootEnd" value="${esc(j.shootEnd)}"></div>
     </div>
+    <label>➕ Phát sinh giờ chụp</label>${overtimeSelect('overtime', j.overtime)}
+    <label>🎨 Backdrop mang theo</label>${backdropChecks('backdrops', j.backdrops || [])}
     <label>Nhân viên đi làm</label><div id="staffBox">${staffChecks(j.staffIds, j.date, id)}</div>
     <label>Ghi chú (đồ mang theo, liên hệ...)</label><textarea name="note">${esc(j.note)}</textarea>
     <div class="calc" id="calc"></div>
@@ -441,9 +493,10 @@ function jobForm(id, preset = {}) {
   </form>`;
   openSheet(id ? 'Sửa job' : 'Lên lịch job mới', html, body => {
     const f = $('#f', body);
+    bindSeg(body); bindMapPreview(f.location, $('#mapBox', body));
     const calc = () => {
       const o = formData(f); const n = o._all('staffIds').length;
-      const work = hoursBetween(o.shootStart, o.shootEnd) || num(o.packageHours);
+      const work = (hoursBetween(o.shootStart, o.shootEnd) || num(o.packageHours)) + num(o.overtime);
       const per = num(o.travelHours) * db.settings.travelRate + work * db.settings.workRate;
       $('#calc', body).innerHTML = `Dự kiến lương / người: <b>${fmtH(o.travelHours)}</b> × ${money(db.settings.travelRate)} + <b>${fmtH(work)}</b> × ${money(db.settings.workRate)} = <b>${money(per)}</b><br>Tổng ${n} NV: <b class="money">${money(per * n)}</b>`;
     };
@@ -454,7 +507,10 @@ function jobForm(id, preset = {}) {
     f.bookingId.addEventListener('change', () => {
       const b = db.bookings.find(x => x.id === f.bookingId.value); if (!b) return;
       f.date.value = b.date; f.customer.value = `${b.eventType ? b.eventType + ' ' : ''}${b.customer}`; f.location.value = b.location || '';
+      f.location.dispatchEvent(new Event('input'));
       f.shootStart.value = b.shootTime || ''; f.packageHours.value = b.hours || 0; setEnd();
+      $$('input[name=backdrops]', body).forEach(c => (c.checked = (b.backdrops || []).includes(c.value)));
+      const ot = num(b.overtime); f.overtime.value = ot; $$('.ot-seg button', body).forEach(x => x.classList.toggle('on', num(x.dataset.v) === ot));
       $('#staffBox', body).innerHTML = staffChecks(formData(f)._all('staffIds'), b.date, id);
     });
     f.addEventListener('input', calc); f.addEventListener('change', calc); calc();
@@ -465,6 +521,7 @@ function jobForm(id, preset = {}) {
         date: o.date, customer: o.customer.trim(), location: o.location.trim(), departTime: o.departTime,
         travelHours: num(o.travelHours), shootStart: o.shootStart, packageHours: num(o.packageHours),
         shootEnd: o.shootEnd || addHours(o.shootStart, o.packageHours), staffIds: o._all('staffIds'), note: o.note.trim(), bookingId: o.bookingId,
+        overtime: num(o.overtime), backdrops: o._all('backdrops'),
       };
       if (id) Object.assign(db.jobs.find(x => x.id === id), data);
       else db.jobs.push({ id: uid(), createdAt: Date.now(), ...data });
@@ -480,7 +537,8 @@ function jobText(j) {
 👰 ${j.customer || ''}
 📍 ${j.location || ''}
 🚗 Xuất phát: ${j.departTime || '--:--'} (di chuyển + setup ${fmtH(j.travelHours)})
-⏰ Giờ chụp: ${j.shootStart || '--:--'} – ${j.shootEnd || '--:--'} (gói ${fmtH(j.packageHours)})
+⏰ Giờ chụp: ${j.shootStart || '--:--'} – ${j.shootEnd || '--:--'} (gói ${fmtH(j.packageHours)})${num(j.overtime) ? ` + phát sinh ${otLabel(j.overtime)}` : ''}${(j.backdrops || []).length ? `\n🎨 Backdrop: ${j.backdrops.map(k => bdByKey(k)?.n).filter(Boolean).join(', ')}` : ''}
+🧭 Chỉ đường: ${j.location ? mapsDirUrl(j.location) : ''}
 👥 Nhân viên:
 ${staff.map(s => '  • ' + s).join('\n') || '  (chưa xếp)'}${j.note ? '\n📝 ' + j.note : ''}`;
 }
@@ -519,7 +577,8 @@ function bookingCard(b) {
       <div class="grow">
         <div class="row between"><h3>${esc(b.customer)}</h3><span class="chip ${BK_STATUS[b.status]?.c}">${BK_STATUS[b.status]?.t}</span></div>
         <div class="small">${b.phone ? '📞 ' + telLink(b.phone) + ' · ' : ''}🎉 ${esc(b.eventType || '')}</div>
-        <div class="small">🧾 ${esc(b.packageName || '—')}${b.hours ? ' · ' + fmtH(b.hours) : ''}${b.shootTime ? ' · ⏰ ' + esc(b.shootTime) : ''}</div>
+        <div class="small">🧾 ${esc(b.packageName || '—')}${b.hours ? ' · ' + fmtH(b.hours) : ''}${b.shootTime ? ' · ⏰ ' + esc(b.shootTime) : ''}${num(b.overtime) ? ` · <span class="chip warn">+ PS ${otLabel(b.overtime)}</span>` : ''}</div>
+        ${(b.backdrops || []).length ? `<div class="small">🎨 Thuê backdrop: ${bdChips(b.backdrops)}</div>` : ''}
         <div class="small">📍 ${mapLink(b.location) || '<span class="muted">—</span>'}</div>
         <div class="small">💵 Tổng <b class="money">${money(total)}</b> · Cọc ${money(b.deposit)} · ${remain > 0 ? `<span style="color:var(--bad)">Còn ${money(remain)}</span>` : '<span style="color:var(--ok)">Đã đủ</span>'}</div>
         ${b.note ? `<div class="small muted">📝 ${esc(b.note)}</div>` : ''}
@@ -541,8 +600,9 @@ function pkgOptions(sel) {
 function bookingForm(id) {
   const b = id ? { ...db.bookings.find(x => x.id === id) } : {
     customer: '', phone: '', date: ui.selDay >= today() ? ui.selDay : today(), shootTime: '', eventType: 'Cưới', packageId: '', packageName: '',
-    hours: 2, location: '', price: 0, extra: 0, discount: 0, deposit: 0, paid: 0, status: 'hold', note: '',
+    hours: 2, location: '', price: 0, extra: 0, discount: 0, deposit: 0, paid: 0, status: 'hold', note: '', overtime: 0, backdrops: [],
   };
+  const bdPrice = moneyIn(db.settings.backdropPrice) || 500000;
   const html = `<form class="form" id="f">
     <div class="two">
       <div><label>Tên khách *</label><input name="customer" required value="${esc(b.customer)}"></div>
@@ -560,10 +620,14 @@ function bookingForm(id) {
     <label>Dịch vụ / gói</label>
     <select name="packageId"><option value="">— Chọn gói —</option>${pkgOptions(b.packageId)}</select>
     <input name="packageName" class="mt" placeholder="Tên gói hiển thị" value="${esc(b.packageName)}">
-    <label>Địa điểm</label><input name="location" value="${esc(b.location)}">
+    <label>Địa điểm (địa chỉ hoặc link Google Maps)</label><input name="location" value="${esc(b.location)}">
+    <div id="mapBox"></div>
+    <label>➕ Khách phát sinh thêm giờ chụp</label>${overtimeSelect('overtime', b.overtime)}
+    <label>🎨 Thuê backdrop – ${money(bdPrice)}/màu/buổi</label>${backdropChecks('backdrops', b.backdrops || [])}
+    <div id="bdWarn" class="hint"></div>
     <div class="two">
       <div><label>Giá gói (đ)</label><input name="price" inputmode="numeric" data-money value="${esc(b.price)}"></div>
-      <div><label>Phát sinh / thêm (đ)</label><input name="extra" inputmode="numeric" data-money value="${esc(b.extra)}"></div>
+      <div><label>Tiền phát sinh giờ / thêm (đ)</label><input name="extra" inputmode="numeric" data-money value="${esc(b.extra)}"></div>
     </div>
     <div class="two">
       <div><label>Giảm giá (đ)</label><input name="discount" inputmode="numeric" data-money value="${esc(b.discount)}"></div>
@@ -582,12 +646,17 @@ function bookingForm(id) {
   </form>`;
   openSheet(id ? 'Sửa lịch thuê' : 'Thêm lịch thuê', html, body => {
     const f = $('#f', body);
+    bindSeg(body); bindMapPreview(f.location, $('#mapBox', body));
     const calc = () => {
-      const total = moneyIn(f.price.value) + moneyIn(f.extra.value) - moneyIn(f.discount.value);
+      const bds = formData(f)._all('backdrops'), bdFee = bds.length * bdPrice;
+      const total = moneyIn(f.price.value) + moneyIn(f.extra.value) + bdFee - moneyIn(f.discount.value);
       const remain = total - moneyIn(f.deposit.value) - moneyIn(f.paid.value);
-      $('#calc', body).innerHTML = `Tổng tiền: <b>${money(total)}</b><br>Khách còn phải trả: <b style="color:${remain > 0 ? 'var(--bad)' : 'var(--ok)'}">${money(remain)}</b>`;
+      $('#calc', body).innerHTML = `${bds.length ? `Backdrop: ${bds.length} × ${money(bdPrice)} = ${money(bdFee)}<br>` : ''}${num(f.overtime.value) ? `Phát sinh: +${otLabel(f.overtime.value)} chụp (nhớ nhập tiền phát sinh)<br>` : ''}Tổng tiền: <b>${money(total)}</b><br>Khách còn phải trả: <b style="color:${remain > 0 ? 'var(--bad)' : 'var(--ok)'}">${money(remain)}</b>`;
       const same = db.bookings.filter(x => x.date === f.date.value && x.id !== id && x.status !== 'cancel');
       $('#conflict', body).innerHTML = same.length ? `⚠️ Ngày này đã có ${same.length} lịch: ${same.map(x => esc(x.customer) + (x.shootTime ? ' (' + esc(x.shootTime) + ')' : '')).join(', ')}` : '';
+      // Cảnh báo trùng màu backdrop cùng ngày
+      const clash = bds.filter(k => same.some(x => (x.backdrops || []).includes(k)));
+      $('#bdWarn', body).innerHTML = clash.length ? `<span style="color:var(--bad)">⚠️ Backdrop ${clash.map(k => bdByKey(k).n).join(', ')} đã cho thuê ở lịch khác cùng ngày.</span>` : '';
     };
     f.packageId.addEventListener('change', () => {
       const p = pkgById(f.packageId.value); if (!p) return;
@@ -602,6 +671,7 @@ function bookingForm(id) {
         packageId: o.packageId, packageName: o.packageName.trim(), hours: num(o.hours), location: o.location.trim(),
         price: moneyIn(o.price), extra: moneyIn(o.extra), discount: moneyIn(o.discount), deposit: moneyIn(o.deposit), paid: moneyIn(o.paid),
         status: o.status, note: o.note.trim(),
+        overtime: num(o.overtime), backdrops: o._all('backdrops'), backdropFee: o._all('backdrops').length * bdPrice,
       };
       if (id) Object.assign(db.bookings.find(x => x.id === id), data);
       else db.bookings.push({ id: uid(), createdAt: Date.now(), ...data });
@@ -615,7 +685,7 @@ function bookingText(b) {
 Khách: ${b.customer}
 Ngày: ${fmtDate(b.date)}${b.shootTime ? ' – ' + b.shootTime : ''}
 Địa điểm: ${b.location || ''}
-Gói: ${b.packageName || ''}${b.hours ? ' (' + fmtH(b.hours) + ')' : ''}
+Gói: ${b.packageName || ''}${b.hours ? ' (' + fmtH(b.hours) + ')' : ''}${num(b.overtime) ? `\nPhát sinh: +${otLabel(b.overtime)} chụp` : ''}${(b.backdrops || []).length ? `\nThuê backdrop: ${b.backdrops.map(k => bdByKey(k)?.n).filter(Boolean).join(', ')} (${money(b.backdropFee)})` : ''}
 Tổng: ${money(total)}
 Đã cọc: ${money(b.deposit)}
 Còn lại: ${money(total - moneyIn(b.deposit) - moneyIn(b.paid))}
@@ -664,87 +734,149 @@ VIEW_MOUNT.timesheet = () => {
   $('#tsTo').onchange = e => { ui.tsTo = e.target.value; rerender(); };
   if ($('#tsStaff')) $('#tsStaff').onchange = e => { ui.tsStaff = e.target.value; rerender(); };
 };
+// Chi tiết 1 lượt chấm công (hỗ trợ cả dữ liệu cũ chỉ có travelHours)
+function tsParts(t) {
+  const hasNew = t.goMin != null || t.backMin != null || t.setupHours != null;
+  const setup = hasNew ? num(t.setupHours) : null;
+  const ot = num(t.overtime);
+  return { hasNew, setup, go: num(t.goMin), back: num(t.backMin), ot, base: round2(num(t.workHours) - ot) };
+}
+const fmtMin = m => { m = Math.round(num(m)); return m >= 60 ? `${Math.floor(m / 60)}h${m % 60 ? pad(m % 60) : ''}` : `${m}'`; };
 function tsCard(t) {
   const j = t.jobId ? db.jobs.find(x => x.id === t.jobId) : null;
+  const P = tsParts(t);
   return `<div class="card" data-act="editTs" data-id="${t.id}" style="cursor:pointer">
     <div class="row between"><div><b>${esc(staffName(t.staffId))}</b> <span class="muted small">· ${fmtDate(t.date)}</span></div>
       ${canPay() ? `<div class="money bold">${money(tsPay(t))}</div>` : ''}</div>
     <div class="small muted">${j ? '📸 ' + esc(j.customer || j.location) : (t.note ? '📝 ' + esc(t.note) : 'Không gắn job')}</div>
-    <div class="small">🚗 ${fmtH(t.travelHours)} di chuyển + setup · ⏰ ${fmtH(t.workHours)} làm ${t.workStart ? `(${esc(t.workStart)}–${esc(t.workEnd)})` : ''}
+    <div class="small">${P.hasNew
+      ? `🛠 Setup ${fmtH(P.setup)} · 🚗 đi ${fmtMin(P.go)} + về ${fmtMin(P.back)} · 📸 ${fmtH(P.base)}${P.ot ? ` <span class="chip warn">+PS ${otLabel(P.ot)}</span>` : ''}`
+      : `🚗 ${fmtH(t.travelHours)} di chuyển + setup · ⏰ ${fmtH(t.workHours)} làm`} ${t.workStart ? `(${esc(t.workStart)}–${esc(t.workEnd)})` : ''}
       ${t.paid ? '<span class="chip ok">Đã trả</span>' : ''}</div>
   </div>`;
 }
+/* Chấm công: Setup máy +1 tiếng (cố định) · Di chuyển = Google Maps lúc đi + lúc về · Giờ làm = giờ chụp theo lịch + phát sinh */
 function tsForm(id, preset = {}) {
   if (!isAdmin() && !session.staffId) return toast('Tài khoản chưa gắn hồ sơ nhân viên – báo chủ cửa hàng');
-  const t = id ? { ...db.timesheets.find(x => x.id === id) } : {
-    staffId: isAdmin() ? (ui.tsStaff || db.staff.find(s => s.active)?.id || '') : session.staffId, date: today(), jobId: '', travelHours: db.settings.defaultTravel,
-    workStart: '', workEnd: '', workHours: 0, note: '', ...preset,
-  };
+  const S = db.settings;
+  let t;
+  if (id) {
+    t = { ...db.timesheets.find(x => x.id === id) };
+    const P = tsParts(t);
+    if (!P.hasNew) { // dữ liệu cũ: quy đổi sang dạng mới
+      t.setupHours = Math.min(num(t.travelHours), num(S.setupHours) || 1);
+      t.goMin = Math.round(Math.max(0, num(t.travelHours) - t.setupHours) * 60); t.backMin = 0;
+    }
+    t.overtime = P.ot; t.baseHours = P.base;
+  } else {
+    t = {
+      staffId: isAdmin() ? (ui.tsStaff || db.staff.find(s => s.active)?.id || '') : session.staffId, date: today(), jobId: '', location: '',
+      setupHours: num(S.setupHours) || 1, goMin: '', backMin: '', workStart: '', workEnd: '', baseHours: 0, overtime: 0, note: '', ...preset,
+    };
+  }
   if (!isAdmin() && t.paid) return toast('Lượt này đã được trả lương – không sửa được nữa');
+  // Nhân viên: giờ chụp lấy theo lịch, không tự sửa (trừ khi lịch chưa ghi giờ)
+  const lockWork = !isAdmin() && (t.fromSchedule || t.sheetKey || t.jobId) && num(t.baseHours) > 0;
   const jobs = db.jobs.filter(j => (j.date >= ymd(new Date(Date.now() - 62 * 864e5)) && (isAdmin() || (j.staffIds || []).includes(session.staffId))) || j.id === t.jobId).sort(byDate).reverse();
   const html = `<form class="form" id="f">
     <label>Nhân viên *</label>${isAdmin() ? staffSelect('staffId', t.staffId) : `<input type="hidden" name="staffId" value="${esc(session.staffId)}"><div class="bold">${esc(staffName(session.staffId))}</div>`}
     <div class="two">
       <div><label>Ngày làm *</label><input type="date" name="date" required value="${esc(t.date)}"></div>
-      <div><label>Job</label><select name="jobId"><option value="">— Không —</option>${jobs.map(j => `<option value="${j.id}" ${j.id === t.jobId ? 'selected' : ''}>${fmtDM(j.date)} · ${esc(j.customer || j.location)}</option>`).join('')}</select></div>
+      <div><label>Job (trong app)</label><select name="jobId"><option value="">— Không —</option>${jobs.map(j => `<option value="${j.id}" ${j.id === t.jobId ? 'selected' : ''}>${fmtDM(j.date)} · ${esc(j.customer || j.location)}</option>`).join('')}</select></div>
     </div>
-    <label>Thời gian di chuyển + setup máy (giờ)${canPay() ? ' – ' + money(db.settings.travelRate) + '/giờ' : ''}</label>
-    <input type="number" name="travelHours" step="0.25" min="0" inputmode="decimal" value="${esc(t.travelHours)}">
-    <div class="hint">Tính cả đi + về + setup/dọn máy. VD: 1,5 = 1 tiếng 30 phút.</div>
-    <label>Giờ làm (chụp)${canPay() ? ' – ' + money(db.settings.workRate) + '/giờ' : ''}</label>
-    <div class="three">
-      <div><input type="time" name="workStart" value="${esc(t.workStart)}"><div class="hint">Bắt đầu</div></div>
-      <div><input type="time" name="workEnd" value="${esc(t.workEnd)}"><div class="hint">Kết thúc</div></div>
-      <div><input type="number" name="workHours" step="0.25" min="0" inputmode="decimal" value="${esc(t.workHours)}"><div class="hint">Số giờ</div></div>
+    ${t.note ? `<div class="small mt">📸 <b>${esc(t.note)}</b></div>` : ''}
+
+    <div class="ts-block">
+      <div class="ts-title">🛠 Setup máy${canPay() ? ` <span class="muted tiny">· ${money(S.travelRate)}/giờ</span>` : ''}</div>
+      ${isAdmin() ? `<div class="row"><input type="number" name="setupHours" step="0.25" min="0" inputmode="decimal" value="${esc(t.setupHours)}" style="max-width:110px"><span class="small muted">giờ (quy định: +${fmtH(S.setupHours || 1)})</span></div>`
+      : `<input type="hidden" name="setupHours" value="${esc(t.setupHours)}"><div class="small">Cộng cố định <b>+${fmtH(t.setupHours)}</b> cho mỗi job</div>`}
     </div>
-    <label>Ghi chú (phát sinh, đổi ca...)</label><textarea name="note">${esc(t.note)}</textarea>
+
+    <div class="ts-block">
+      <div class="ts-title">🚗 Di chuyển – theo Google Maps${canPay() ? ` <span class="muted tiny">· ${money(S.travelRate)}/giờ</span>` : ''}</div>
+      <label>Địa điểm job</label><input name="location" value="${esc(t.location || '')}" placeholder="Địa chỉ hoặc link Google Maps">
+      <div id="mapBox"></div>
+      <div class="two">
+        <div><label>Lúc đi (phút) *</label><input type="number" name="goMin" min="0" step="1" inputmode="numeric" value="${esc(t.goMin)}" placeholder="VD: 35"></div>
+        <div><label>Lúc về (phút) *</label><input type="number" name="backMin" min="0" step="1" inputmode="numeric" value="${esc(t.backMin)}" placeholder="VD: 35"></div>
+      </div>
+      <div class="hint">Bấm <b>🧭 Chỉ đường</b> để mở Google Maps, xem thời gian lái xe lúc đi và lúc về rồi điền vào (đơn vị phút).</div>
+    </div>
+
+    <div class="ts-block">
+      <div class="ts-title">📸 Giờ làm – theo giờ chụp trên lịch${canPay() ? ` <span class="muted tiny">· ${money(S.workRate)}/giờ</span>` : ''}</div>
+      <div class="three">
+        <div><input type="time" name="workStart" value="${esc(t.workStart)}" ${lockWork ? 'readonly' : ''}><div class="hint">Bắt đầu</div></div>
+        <div><input type="time" name="workEnd" value="${esc(t.workEnd)}" ${lockWork ? 'readonly' : ''}><div class="hint">Kết thúc</div></div>
+        <div><input type="number" name="baseHours" step="0.25" min="0" inputmode="decimal" value="${esc(t.baseHours)}" ${lockWork ? 'readonly' : ''}><div class="hint">Số giờ chụp</div></div>
+      </div>
+      ${lockWork ? '<div class="hint">🔒 Lấy theo giờ chụp ghi trên lịch.</div>' : ''}
+      <label>➕ Khách phát sinh thêm giờ chụp</label>
+      ${overtimeSelect('overtime', t.overtime)}
+    </div>
+
+    <label>Ghi chú</label><textarea name="note">${esc(t.note)}</textarea>
     <div class="calc" id="calc"></div>
     <div class="form-actions">
       ${id ? `<button type="button" class="btn danger" data-act="delTs" data-id="${id}">Xoá</button>` : ''}
       <button class="btn" type="submit">Lưu chấm công</button>
     </div>
   </form>`;
-  openSheet(id ? 'Sửa chấm công' : 'Chấm công', html, body => {
+  openSheet(id ? 'Sửa chấm công' : '⏱ Chấm công sau job', html, body => {
     const f = $('#f', body);
-    const calc = () => {
-      const p = num(f.travelHours.value) * db.settings.travelRate + num(f.workHours.value) * db.settings.workRate;
-      $('#calc', body).innerHTML = canPay()
-        ? `${fmtH(f.travelHours.value)} × ${money(db.settings.travelRate)} + ${fmtH(f.workHours.value)} × ${money(db.settings.workRate)} = <b class="money">${money(p)}</b>`
-        : `Tổng: <b>${fmtH(num(f.travelHours.value) + num(f.workHours.value))}</b> (di chuyển + setup ${fmtH(f.travelHours.value)}, làm ${fmtH(f.workHours.value)})`;
+    bindSeg(body); bindMapPreview(f.location, $('#mapBox', body));
+    const vals = () => {
+      const setup = num(f.setupHours.value), go = num(f.goMin.value), back = num(f.backMin.value);
+      const travelH = round2(setup + (go + back) / 60);
+      const base = num(f.baseHours.value), ot = num(f.overtime.value), workH = round2(base + ot);
+      return { setup, go, back, travelH, base, ot, workH };
     };
-    const setH = () => { if (f.workStart.value && f.workEnd.value) f.workHours.value = hoursBetween(f.workStart.value, f.workEnd.value); calc(); };
+    const calc = () => {
+      const v = vals();
+      const line1 = `🛠 Setup ${fmtH(v.setup)} + 🚗 đi ${fmtMin(v.go)} + về ${fmtMin(v.back)} = <b>${fmtH(v.travelH)}</b>`;
+      const line2 = `📸 Chụp ${fmtH(v.base)}${v.ot ? ` + phát sinh ${otLabel(v.ot)}` : ''} = <b>${fmtH(v.workH)}</b>`;
+      $('#calc', body).innerHTML = canPay()
+        ? `${line1} × ${money(S.travelRate)} = ${money(v.travelH * S.travelRate)}<br>${line2} × ${money(S.workRate)} = ${money(v.workH * S.workRate)}<br>Thành tiền: <b class="money">${money(v.travelH * S.travelRate + v.workH * S.workRate)}</b>`
+        : `${line1}<br>${line2}`;
+    };
+    const setH = () => { if (!lockWork && f.workStart.value && f.workEnd.value) f.baseHours.value = hoursBetween(f.workStart.value, f.workEnd.value); calc(); };
     f.workStart.addEventListener('change', setH); f.workEnd.addEventListener('change', setH);
     f.jobId.addEventListener('change', () => {
       const j = db.jobs.find(x => x.id === f.jobId.value); if (!j) return;
-      f.date.value = j.date; f.travelHours.value = j.travelHours; f.workStart.value = j.shootStart || ''; f.workEnd.value = j.shootEnd || '';
-      f.workHours.value = hoursBetween(j.shootStart, j.shootEnd) || j.packageHours; calc();
+      f.date.value = j.date; f.location.value = j.location || ''; f.location.dispatchEvent(new Event('input'));
+      f.workStart.value = j.shootStart || ''; f.workEnd.value = j.shootEnd || '';
+      f.baseHours.value = hoursBetween(j.shootStart, j.shootEnd) || j.packageHours || 0; calc();
     });
     f.addEventListener('input', calc); calc();
     f.onsubmit = e => {
       e.preventDefault(); const o = formData(f);
       if (!o.staffId) return alert('Chọn nhân viên');
-      const data = { staffId: o.staffId, date: o.date, jobId: o.jobId, sheetKey: o.jobId ? '' : (t.sheetKey || ''), travelHours: num(o.travelHours), workStart: o.workStart, workEnd: o.workEnd, workHours: num(o.workHours), note: o.note.trim() };
+      if (o.goMin === '' || o.backMin === '') return alert('Nhập thời gian di chuyển lúc đi và lúc về (xem trên Google Maps).');
+      const v = vals();
+      const data = {
+        staffId: o.staffId, date: o.date, jobId: o.jobId, sheetKey: o.jobId ? '' : (t.sheetKey || ''), location: o.location.trim(),
+        setupHours: v.setup, goMin: v.go, backMin: v.back, travelHours: v.travelH,
+        workStart: o.workStart, workEnd: o.workEnd, overtime: v.ot, workHours: v.workH, note: o.note.trim(),
+      };
       if (id) Object.assign(db.timesheets.find(x => x.id === id), data);
       else db.timesheets.push({ id: uid(), createdAt: Date.now(), paid: false, ...data });
-      save(); closeSheet(); rerender(); toast('Đã lưu chấm công');
+      save(); closeSheet();
+      if (data.date < ui.tsFrom) ui.tsFrom = monthStart(parseYmd(data.date));
+      if (data.date > ui.tsTo) ui.tsTo = monthEnd(parseYmd(data.date));
+      if (location.hash !== '#timesheet') location.hash = '#timesheet'; else rerender();
+      toast('Đã lưu chấm công');
     };
   });
 }
 function tsFromJob(jobId) {
   const j = db.jobs.find(x => x.id === jobId); if (!j) return;
-  if (!(j.staffIds || []).length) { toast('Job chưa xếp nhân viên'); return jobForm(jobId); }
-  let added = 0;
-  const work = hoursBetween(j.shootStart, j.shootEnd) || num(j.packageHours);
-  for (const sid of j.staffIds.filter(s => isAdmin() || s === session.staffId)) {
-    if (db.timesheets.some(t => t.jobId === j.id && t.staffId === sid)) continue;
-    db.timesheets.push({ id: uid(), createdAt: Date.now(), paid: false, staffId: sid, date: j.date, jobId: j.id, travelHours: num(j.travelHours), workStart: j.shootStart, workEnd: j.shootEnd, workHours: work, note: '' });
-    added++;
-  }
-  save();
-  ui.tsFrom = j.date < ui.tsFrom ? monthStart(parseYmd(j.date)) : ui.tsFrom;
-  ui.tsTo = j.date > ui.tsTo ? monthEnd(parseYmd(j.date)) : ui.tsTo;
-  toast(added ? `Đã chấm công ${added} nhân viên – kiểm tra & sửa giờ nếu có phát sinh` : 'Job này đã được chấm công');
-  if (location.hash !== '#timesheet') location.hash = '#timesheet'; else rerender();
+  if (!isAdmin()) { const mine = db.timesheets.find(t => t.jobId === j.id && t.staffId === session.staffId); if (mine) return tsForm(mine.id); }
+  const nextStaff = isAdmin() ? (j.staffIds || []).find(s => !db.timesheets.some(t => t.jobId === j.id && t.staffId === s)) : session.staffId;
+  tsForm(null, {
+    ...(nextStaff ? { staffId: nextStaff } : {}), date: j.date, jobId: j.id, location: j.location || '', fromSchedule: true,
+    workStart: j.shootStart, workEnd: j.shootEnd, baseHours: hoursBetween(j.shootStart, j.shootEnd) || num(j.packageHours), overtime: num(j.overtime),
+    note: j.customer || '',
+  });
 }
 
 /* ============ VIEW: Lương & kế toán ============ */
@@ -898,10 +1030,10 @@ function exportPayroll() {
   ['Nhân viên', 'SĐT', 'Số job', 'Giờ DC+setup', `Tiền DC+setup (${db.settings.travelRate}/h)`, 'Giờ làm', `Tiền giờ làm (${db.settings.workRate}/h)`, 'Thưởng', 'Trừ', 'Tạm ứng', 'Thực nhận', 'Đã trả', 'Còn phải trả']];
   P.rows.forEach(r => rows.push([r.s.name, r.s.phone, r.jobs, r.travelH, r.travelPay, r.workH, r.workPay, r.bonus, r.deduct, r.advance, r.net, r.paidAmt, r.unpaid]));
   rows.push(['TỔNG', '', '', '', '', '', '', '', '', '', P.rows.reduce((x, r) => x + r.net, 0), '', P.unpaid]);
-  rows.push([], ['CHI TIẾT CHẤM CÔNG'], ['Ngày', 'Nhân viên', 'Job', 'Địa điểm', 'Giờ DC+setup', 'Bắt đầu', 'Kết thúc', 'Giờ làm', 'Thành tiền', 'Đã trả', 'Ghi chú']);
+  rows.push([], ['CHI TIẾT CHẤM CÔNG'], ['Ngày', 'Nhân viên', 'Job', 'Địa điểm', 'Setup (giờ)', 'Đi (phút)', 'Về (phút)', 'Tổng DC+setup (giờ)', 'Bắt đầu', 'Kết thúc', 'Phát sinh (giờ)', 'Giờ làm', 'Thành tiền', 'Đã trả', 'Ghi chú']);
   tsFiltered(ui.payFrom, ui.payTo).sort((a, b) => a.date.localeCompare(b.date)).forEach(t => {
-    const j = db.jobs.find(x => x.id === t.jobId);
-    rows.push([t.date, staffName(t.staffId), j?.customer || '', j?.location || '', t.travelHours, t.workStart, t.workEnd, t.workHours, tsPay(t), t.paid ? 'x' : '', t.note]);
+    const j = db.jobs.find(x => x.id === t.jobId); const P = tsParts(t);
+    rows.push([t.date, staffName(t.staffId), j?.customer || '', t.location || j?.location || '', P.hasNew ? P.setup : '', P.hasNew ? P.go : '', P.hasNew ? P.back : '', t.travelHours, t.workStart, t.workEnd, P.ot || '', t.workHours, tsPay(t), t.paid ? 'x' : '', t.note]);
   });
   rows.push([], ['TỔNG HỢP KẾ TOÁN'], ['Doanh thu', P.revenue], ['Đã thu khách', P.collected], ['Còn phải thu', P.receivable], ['Chi phí lương', P.labor], ['Lợi nhuận gộp', P.profit]);
   download(`bang-luong_${ui.payFrom}_${ui.payTo}.csv`, '﻿' + rows.map(r => r.map(q).join(',')).join('\r\n'), 'text/csv;charset=utf-8');
@@ -972,7 +1104,57 @@ function accessCard() {
     </div>`).join('') || '<div class="small muted">Chưa có ai đăng ký.</div>'}
   </div>`;
 }
-const APP_VERSION = '1.5.0';
+const APP_VERSION = '1.6.0';
+/* ============ Hướng dẫn sử dụng (cho nhân viên) ============ */
+function helpHtml() {
+  const S = db.settings, setup = fmtH(S.setupHours ?? 1);
+  return `<div class="help">
+  <div class="card"><h3>📲 1. Cài app & đăng nhập</h3><ol>
+    <li>Mở link <b>${esc(location.origin + location.pathname)}</b> bằng Chrome (Android) hoặc Safari (iPhone).</li>
+    <li>Lần đầu: bấm <b>Đăng ký</b> → nhập họ tên, SĐT, email, mật khẩu → chờ chủ cửa hàng <b>duyệt</b> (app tự mở khi được duyệt).</li>
+    <li>Cài lên màn hình: Android → menu ⋮ → <i>Thêm vào màn hình chính</i>. iPhone → nút Chia sẻ ⬆ → <i>Thêm vào MH chính</i>.</li>
+  </ol></div>
+
+  <div class="card"><h3>📅 2. Xem lịch</h3><ol>
+    <li>Vào tab <b>📅 Lịch job</b>. Chọn <b>Lịch tháng</b> (bấm vào ngày để xem) hoặc <b>Danh sách sắp tới</b>.</li>
+    <li>Chấm màu trên lịch: <span class="dot s" style="display:inline-block"></span> lịch từ trang tính · <span class="dot" style="display:inline-block"></span> job trong app · <span class="dot b" style="display:inline-block"></span> lịch thuê chưa xếp NV.</li>
+    <li>Mỗi lịch có: ngày, <b>giờ chụp</b>, gói, <b>➕ phát sinh</b> (nếu có), <b>🎨 backdrop cần mang</b>, nhân viên đi cùng (bấm số điện thoại để gọi).</li>
+    <li>📍 Bấm <b>tên địa điểm</b> để mở Google Maps, bấm <b>🧭 Chỉ đường</b> để dẫn đường từ chỗ bạn đến địa điểm.</li>
+    <li>Lịch tự cập nhật từ trang tính khi mở app và mỗi 3 phút. Muốn cập nhật ngay: bấm <b>↻ Làm mới</b>.</li>
+    <li>Bấm <b>↗ Gửi nhóm</b> để gửi lịch qua Zalo.</li>
+  </ol></div>
+
+  <div class="card"><h3>⏱ 3. Chấm công ngay sau mỗi job</h3>
+    <div class="formula">
+      <b>Cách tính giờ công:</b><br>
+      🛠 <b>Setup máy:</b> cộng cố định <b>+${setup}</b> mỗi job.<br>
+      🚗 <b>Di chuyển:</b> thời gian theo <b>Google Maps</b> lúc <b>đi</b> + lúc <b>về</b>.<br>
+      📸 <b>Giờ làm:</b> theo <b>giờ chụp ghi trên lịch</b> + giờ <b>khách phát sinh</b> (30 phút / 1 tiếng / 1 tiếng 30 / 2 tiếng).<br>
+      ${canPay() ? `💵 Setup + di chuyển: <b>${money(S.travelRate)}/giờ</b> · Giờ làm: <b>${money(S.workRate)}/giờ</b>` : ''}
+    </div>
+    <ol class="mt">
+      <li>Chụp xong, mở app → tìm lịch vừa làm → bấm <b>⏱ Chấm công</b>.<br><span class="muted small">Hoặc vào tab <b>⏱ Chấm công</b> → mục <i>"lịch đã chạy chưa chấm công"</i> → bấm <b>Chấm công</b>.</span></li>
+      <li><b>Di chuyển:</b> bấm <b>🧭 Chỉ đường</b> trong form → xem số phút Google Maps báo → điền <b>Lúc đi (phút)</b> và <b>Lúc về (phút)</b>.</li>
+      <li><b>Setup</b> app tự cộng ${setup}. <b>Giờ chụp</b> app tự lấy theo lịch (🔒 không cần sửa).</li>
+      <li>Nếu khách <b>phát sinh thêm giờ</b>: chọn <b>30 phút / 1 tiếng / 1 tiếng 30 / 2 tiếng</b>.</li>
+      <li>Kiểm tra tổng giờ ở ô cuối → bấm <b>Lưu chấm công</b>.</li>
+    </ol>
+    <div class="small">✏️ Ghi sai? Bấm vào lượt chấm công trong tab <b>⏱ Chấm công</b> để sửa (sửa được khi chưa trả lương).<br>
+    ⚠️ Chỉ chấm công lịch <b>mình thật sự đi làm</b> – chủ cửa hàng sẽ kiểm tra lại khi trả lương.</div>
+    <div class="small mt muted">Ví dụ: đi 35 phút + về 40 phút + setup ${setup} → di chuyển & setup = ${fmtH(num(S.setupHours ?? 1) + 75 / 60)}; chụp 2 tiếng + khách phát sinh 30 phút → giờ làm = 2,5h.</div>
+  </div>
+
+  <div class="card"><h3>💰 4. Xem lương</h3>
+    <div class="small">Tab <b>💰 Lương</b> chỉ hiện khi chủ cửa hàng mở quyền cho bạn. Bạn chỉ xem được phiếu lương của chính mình.</div></div>
+
+  <div class="card"><h3>🔧 5. Gặp lỗi?</h3><ul>
+    <li>Không thấy lịch mới: bấm <b>↻ Làm mới</b> ở tab Lịch job.</li>
+    <li>App có vẻ cũ: vào <b>⚙︎ → 🔧 Kiểm tra app → ⟳ Cập nhật app</b> (phiên bản mới nhất: <b>v${APP_VERSION}</b>).</li>
+    <li>Báo "chưa gắn hồ sơ nhân viên": nhắn chủ cửa hàng gắn tài khoản với tên bạn.</li>
+  </ul></div>
+  </div>`;
+}
+VIEWS.help = () => helpHtml();
 function appInfoCard() {
   const t = sheet.at ? new Date(sheet.at).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) : 'chưa';
   return `<div class="card"><h3>🔧 Kiểm tra app</h3>
@@ -983,7 +1165,7 @@ function appInfoCard() {
       ${!isAdmin() ? `<span class="k">Hồ sơ NV</span><span>${session.staffId ? esc(staffName(session.staffId)) : '<span style="color:var(--bad)">chưa gắn</span>'}</span>` : ''}
     </div>
     <div class="small muted mt">Không thấy lịch mới hoặc app có vẻ cũ? Bấm nút dưới để tải lại bản mới nhất (không mất dữ liệu).</div>
-    <div class="btns mt"><button class="btn sm" data-act="forceUpdate">⟳ Cập nhật app</button><button class="btn sm light" data-act="syncSheet">↻ Làm mới lịch</button></div>
+    <div class="btns mt"><button class="btn sm" data-act="forceUpdate">⟳ Cập nhật app</button><button class="btn sm light" data-act="syncSheet">↻ Làm mới lịch</button><a class="btn sm light" href="#help">📖 Hướng dẫn</a></div>
   </div>`;
 }
 function installCard() {
@@ -1048,6 +1230,8 @@ VIEWS.settings = () => {
       <h3 class="mt">Đơn giá lương</h3>
       <div class="two"><div><label>Di chuyển + setup (đ/giờ)</label><input name="travelRate" inputmode="numeric" data-money value="${st.travelRate}"></div>
       <div><label>Giờ làm (đ/giờ)</label><input name="workRate" inputmode="numeric" data-money value="${st.workRate}"></div></div>
+      <div class="two"><div><label>Setup máy cộng cố định (giờ/job)</label><input name="setupHours" type="number" step="0.25" min="0" value="${st.setupHours ?? 1}"></div>
+      <div><label>Giá thuê backdrop (đ/màu/buổi)</label><input name="backdropPrice" inputmode="numeric" data-money value="${st.backdropPrice ?? 500000}"></div></div>
       <label>Mặc định giờ di chuyển + setup cho job mới</label><input name="defaultTravel" type="number" step="0.25" min="0" value="${st.defaultTravel}">
       <div class="form-actions" style="position:static"><button class="btn">Lưu cài đặt</button></div>
     </form>
@@ -1084,7 +1268,7 @@ VIEW_MOUNT.settings = () => {
   $$('input[data-money]', f).forEach(bindMoney);
   f.onsubmit = e => {
     e.preventDefault(); const o = formData(f);
-    Object.assign(db.settings, { bizName: o.bizName.trim() || 'Lamuse Photobooth', phone: o.phone.trim(), address: o.address.trim(), travelRate: moneyIn(o.travelRate), workRate: moneyIn(o.workRate), defaultTravel: num(o.defaultTravel) });
+    Object.assign(db.settings, { bizName: o.bizName.trim() || 'Lamuse Photobooth', phone: o.phone.trim(), address: o.address.trim(), travelRate: moneyIn(o.travelRate), workRate: moneyIn(o.workRate), defaultTravel: num(o.defaultTravel), setupHours: num(o.setupHours), backdropPrice: moneyIn(o.backdropPrice) });
     save(); toast('Đã lưu cài đặt'); rerender();
   };
 };
@@ -1271,7 +1455,7 @@ const ACTIONS = {
   syncSheet: () => { toast('Đang cập nhật lịch…'); syncSheet(true); },
   jobFromBooking: d => {
     const b = db.bookings.find(x => x.id === d.id);
-    jobForm(null, { bookingId: b.id, date: b.date, customer: `${b.eventType ? b.eventType + ' ' : ''}${b.customer}`, location: b.location, shootStart: b.shootTime, packageHours: b.hours, shootEnd: addHours(b.shootTime, b.hours) });
+    jobForm(null, { bookingId: b.id, date: b.date, customer: `${b.eventType ? b.eventType + ' ' : ''}${b.customer}`, location: b.location, shootStart: b.shootTime, packageHours: b.hours, shootEnd: addHours(b.shootTime, b.hours), overtime: num(b.overtime), backdrops: b.backdrops || [] });
   },
   gotoJob: d => { const j = db.jobs.find(x => x.id === d.id); ui.selDay = j.date; ui.calMonth = j.date.slice(0, 7); ui.jobsMode = 'cal'; location.hash = '#jobs'; },
   bkFilter: d => { ui.bkFilter = d.v; rerender(); },

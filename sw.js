@@ -1,5 +1,5 @@
 // Service worker: cho phép app mở được khi mất mạng. Đổi VERSION mỗi khi cập nhật code.
-const VERSION = 'lamuseptb-v1.5.0';
+const VERSION = 'lamuseptb-v1.6.0';
 const ASSETS = ['./', './index.html', './styles.css', './app.js', './cloud.js', './firebase-config.js', './manifest.webmanifest',
   './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 

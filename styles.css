@@ -214,8 +214,24 @@ a.link { color: var(--info); text-decoration: none; }
 .payslip .head { text-align: center; border-bottom: 2px solid var(--brown); padding-bottom: 8px; margin-bottom: 8px; }
 .payslip .head h3 { color: var(--brown); }
 
+/* Google Maps, backdrop, phát sinh, chấm công */
+.map-embed { width: 100%; height: 180px; border: 0; border-radius: 10px; margin-top: 6px; background: var(--cream-2); }
+.bd-chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px 1px 3px; border: 1px solid var(--line); border-radius: 999px; font-size: 12px; background: #fff; }
+.bd-chip i, .bd-dot { display: inline-block; width: 14px; height: 14px; border-radius: 50%; border: 1px solid rgba(0,0,0,.15); }
+.bd-checks { grid-template-columns: 1fr 1fr 1fr; }
+.bd-checks label { gap: 6px; padding: 7px 8px; font-size: 14px; }
+.ot-seg { flex-wrap: wrap; }
+.ot-seg button { flex: 1 0 auto; }
+.ts-block { border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px 10px; margin-top: 12px; background: #fffdf8; }
+.ts-title { font-weight: 700; color: var(--brown); font-size: 14px; }
+.ts-block label { margin-top: 8px; }
+.help h3 { color: var(--brown); margin: 6px 0; }
+.help ol, .help ul { margin: 4px 0 8px; padding-left: 20px; }
+.help li { margin: 4px 0; }
+.help .formula { background: var(--cream-2); border: 1px dashed var(--brown-3); border-radius: 10px; padding: 10px; font-size: 14px; }
+
 /* Màn đăng nhập / chờ duyệt */
-body.gate .tabbar, body.gate #btnSettings, body.gate .fab { display: none; }
+body.gate .tabbar, body.gate #btnSettings, body.gate #btnHelp, body.gate .fab { display: none !important; }
 .auth { max-width: 420px; margin: 24px auto; }
 .auth .logo-big { width: 120px; height: 120px; border-radius: 24px; display: block; margin: 0 auto 12px; box-shadow: 0 6px 20px rgba(90,58,28,.25); }
 .auth h2 { text-align: center; color: var(--brown); margin-bottom: 4px; }
