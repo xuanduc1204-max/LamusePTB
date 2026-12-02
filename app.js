@@ -287,10 +287,12 @@ function sheetStatusLine() {
     <span class="${sheet.error ? '' : 'muted'}" style="${sheet.error ? 'color:var(--bad)' : ''}">📗 ${sheet.loading ? 'Đang cập nhật lịch từ trang tính…' : sheet.error ? esc(sheet.error) : `Lịch từ trang tính · cập nhật ${t}`}</span>
     <button class="btn sm ghost" data-act="syncSheet">↻ Làm mới</button></div>`;
 }
+// Nhân viên được chấm công lịch có tên mình, hoặc lịch chưa ghi tên NV (chủ duyệt lại khi trả lương)
+const canClockSheet = e => isAdmin() || (!!session.staffId && (e.staffIds.includes(session.staffId) || !e.staffNames.length));
 function sheetCard(e) {
   const d = parseYmd(e.date);
   const done = db.timesheets.some(t => t.sheetKey === e.id && (isAdmin() || t.staffId === session.staffId));
-  const canTs = isAdmin() || e.staffIds.includes(session.staffId);
+  const canTs = canClockSheet(e);
   const matched = e.staffIds.map(id => { const s = staffById(id); return s ? `${esc(s.name)} (${telLink(s.phone)})` : ''; }).filter(Boolean);
   const staffLine = matched.length
     ? matched.join(', ') + (e.staffNames.length > matched.length ? ` <span class="muted">· ${esc(e.staffNames.join(' + '))}</span>` : '')
@@ -324,8 +326,9 @@ function tsFromSheet(id) {
   const e = sheetEntries().find(x => x.id === id); if (!e) return toast('Không tìm thấy lịch này – bấm Làm mới');
   const base = { date: e.date, jobId: '', sheetKey: e.id, travelHours: db.settings.defaultTravel, workStart: e.shootTime, workEnd: e.shootEnd,
     workHours: hoursBetween(e.shootTime, e.shootEnd) || e.hours, note: `${e.eventType ? e.eventType + ' ' : ''}${e.customer}${e.location ? ' – ' + e.location : ''}` };
-  const sids = e.staffIds.filter(s => isAdmin() || s === session.staffId);
-  if (!sids.length) return tsForm(null, base); // chưa khớp tên NV → chấm công thủ công
+  let sids = e.staffIds.filter(s => isAdmin() || s === session.staffId);
+  if (!isAdmin() && !sids.length && canClockSheet(e)) sids = [session.staffId]; // lịch chưa ghi tên NV → chấm cho chính mình
+  if (!sids.length) return tsForm(null, base); // chủ: lịch chưa ghi tên NV → chọn người chấm công
   let added = 0;
   for (const sid of sids) {
     if (db.timesheets.some(t => t.sheetKey === e.id && t.staffId === sid)) continue;
@@ -631,9 +634,12 @@ VIEWS.timesheet = () => {
   const tH = list.reduce((s, t) => s + num(t.travelHours), 0), wH = list.reduce((s, t) => s + num(t.workHours), 0);
   const pending = db.jobs.filter(j => inRange(j.date, ui.tsFrom, ui.tsTo) && j.date <= today() && !jobHasTs(j) && (j.staffIds || []).length
     && (isAdmin() || j.staffIds.includes(session.staffId)));
-  const pendingSheet = sheetEntries().filter(e => inRange(e.date, ui.tsFrom, ui.tsTo) && e.date <= today() && e.staffIds.length
+  // Lịch trang tính đã chạy trong 45 ngày gần đây mà chưa chấm công (không phụ thuộc bộ lọc tháng)
+  const from45 = ymd(new Date(Date.now() - 45 * 864e5));
+  const pendingSheet = sheetEntries().filter(e => e.date >= from45 && e.date <= today()
     && (isAdmin() ? !db.timesheets.some(t => t.sheetKey === e.id)
-      : e.staffIds.includes(session.staffId) && !db.timesheets.some(t => t.sheetKey === e.id && t.staffId === session.staffId)));
+      : canClockSheet(e) && !db.timesheets.some(t => t.sheetKey === e.id && t.staffId === session.staffId)))
+    .sort((a, b) => b.date.localeCompare(a.date) || (b.shootTime || '').localeCompare(a.shootTime || ''));
   const noProfile = !isAdmin() && !session.staffId ? '<div class="card" style="border-color:#f8cdc9;background:#fdf3f2">⚠️ Tài khoản của bạn chưa được gắn với hồ sơ nhân viên. Hãy báo chủ cửa hàng để chấm công được.</div>' : '';
   return noProfile + `<div class="filters">
       <input type="date" id="tsFrom" value="${ui.tsFrom}"><input type="date" id="tsTo" value="${ui.tsTo}">
@@ -645,9 +651,11 @@ VIEWS.timesheet = () => {
       ${canPay() ? `<div class="stat hl" style="grid-column:1/-1"><div class="k">Thành tiền (${list.length} lượt)</div><div class="v money">${money(list.reduce((s, t) => s + tsPay(t), 0))}</div></div>`
       : `<div class="stat" style="grid-column:1/-1"><div class="k">Số lượt chấm công</div><div class="v">${list.length}</div></div>`}
     </div>
-    ${pending.length + pendingSheet.length ? `<div class="card" style="border-color:#ffe0b2;background:#fffaf2"><b>⚠️ ${pending.length + pendingSheet.length} lịch đã chạy chưa chấm công</b>
+    ${pending.length + pendingSheet.length ? `<div class="card" style="border-color:#ffe0b2;background:#fffaf2"><b>⏱ ${pending.length + pendingSheet.length} lịch đã chạy chưa chấm công</b>
+      <div class="tiny muted">${isAdmin() ? '45 ngày gần đây' : 'Lịch có tên bạn hoặc chưa ghi tên NV – chỉ chấm công lịch bạn đã đi làm'}</div>
       ${pending.map(j => `<div class="row between mt"><span class="small">${fmtDM(j.date)} · ${esc(j.customer || j.location)}</span><button class="btn sm" data-act="tsFromJob" data-id="${j.id}">Chấm công</button></div>`).join('')}
-      ${pendingSheet.map(e => `<div class="row between mt"><span class="small">📗 ${fmtDM(e.date)} · ${esc(e.customer)}</span><button class="btn sm" data-act="tsFromSheet" data-id="${e.id}">Chấm công</button></div>`).join('')}</div>` : ''}
+      ${pendingSheet.slice(0, ui.tsShowAll ? 999 : 12).map(e => `<div class="row between mt"><span class="small">📗 <b>${fmtDM(e.date)}</b>${e.shootTime ? ' ' + esc(e.shootTime) : ''} · ${esc(e.eventType ? e.eventType + ' ' : '')}${esc(e.customer)}${e.location ? ` <span class="muted">– ${esc(e.location)}</span>` : ''}</span><button class="btn sm" data-act="tsFromSheet" data-id="${e.id}">Chấm công</button></div>`).join('')}
+      ${pendingSheet.length > 12 && !ui.tsShowAll ? `<button class="btn sm ghost mt" data-act="tsShowAll">Xem tất cả ${pendingSheet.length} lịch</button>` : ''}</div>` : ''}
     ${list.length ? list.map(tsCard).join('') : emptyBox('⏱', 'Chưa có chấm công trong khoảng này', 'Bấm + để chấm công, hoặc chấm từ job')}
     ${fab('newTs')}`;
 };
@@ -964,6 +972,20 @@ function accessCard() {
     </div>`).join('') || '<div class="small muted">Chưa có ai đăng ký.</div>'}
   </div>`;
 }
+const APP_VERSION = '1.5.0';
+function appInfoCard() {
+  const t = sheet.at ? new Date(sheet.at).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) : 'chưa';
+  return `<div class="card"><h3>🔧 Kiểm tra app</h3>
+    <div class="kv small mt">
+      <span class="k">Phiên bản</span><b>v${APP_VERSION}</b>
+      <span class="k">Lịch trang tính</span><span>${!sheetUrl() ? 'chưa kết nối' : sheet.error ? `<span style="color:var(--bad)">⚠️ ${esc(sheet.error)}</span>` : `✅ ${sheet.rows.length} dòng · cập nhật ${t}`}</span>
+      <span class="k">Lịch sắp tới</span><span>${calendarItems().filter(x => x.date >= today()).length}</span>
+      ${!isAdmin() ? `<span class="k">Hồ sơ NV</span><span>${session.staffId ? esc(staffName(session.staffId)) : '<span style="color:var(--bad)">chưa gắn</span>'}</span>` : ''}
+    </div>
+    <div class="small muted mt">Không thấy lịch mới hoặc app có vẻ cũ? Bấm nút dưới để tải lại bản mới nhất (không mất dữ liệu).</div>
+    <div class="btns mt"><button class="btn sm" data-act="forceUpdate">⟳ Cập nhật app</button><button class="btn sm light" data-act="syncSheet">↻ Làm mới lịch</button></div>
+  </div>`;
+}
 function installCard() {
   return `<div class="card"><h3>📲 Cài app lên điện thoại</h3>
       <div class="small"><b>Android (Chrome):</b> mở link app → menu ⋮ → <i>Thêm vào màn hình chính / Cài đặt ứng dụng</i>.</div>
@@ -1008,7 +1030,7 @@ function userForm(uid) {
 }
 const uid_ = uid;
 VIEWS.settings = () => {
-  if (!isAdmin()) return accountCard() + installCard() + '<div class="small muted" style="text-align:center;margin:16px 0">LamusePTB · mã nguồn mở (MIT)</div>';
+  if (!isAdmin()) return accountCard() + appInfoCard() + installCard() + `<div class="small muted" style="text-align:center;margin:16px 0">LamusePTB v${APP_VERSION} · mã nguồn mở (MIT)</div>`;
   const st = db.settings;
   const size = new Blob([JSON.stringify(db)]).size;
   return accountCard() + accessCard() + `<form class="form card" id="sheetForm">
@@ -1044,8 +1066,9 @@ VIEWS.settings = () => {
         ${CLOUD ? '' : '<button class="btn sm danger" data-act="wipe">Xoá toàn bộ</button>'}
       </div>
     </div>
+    ${appInfoCard()}
     ${installCard()}
-    <div class="small muted" style="text-align:center;margin:16px 0">LamusePTB · mã nguồn mở (MIT) · v1.0</div>`;
+    <div class="small muted" style="text-align:center;margin:16px 0">LamusePTB v${APP_VERSION} · mã nguồn mở (MIT)</div>`;
 };
 VIEW_MOUNT.settings = () => {
   const sf = $('#sheetForm');
@@ -1234,6 +1257,16 @@ const ACTIONS = {
   shareJob: d => shareText(jobText(db.jobs.find(j => j.id === d.id))),
   tsFromJob: d => tsFromJob(d.id),
   tsFromSheet: d => tsFromSheet(d.id),
+  tsShowAll: () => { ui.tsShowAll = true; rerender(); },
+  forceUpdate: async () => {
+    toast('Đang tải bản mới nhất…');
+    try {
+      for (const r of await navigator.serviceWorker?.getRegistrations?.() || []) await r.unregister();
+      for (const k of await caches.keys()) await caches.delete(k);
+    } catch { }
+    localStorage.removeItem(SHEET_CACHE);
+    location.reload();
+  },
   shareSheet: d => { const e = sheetEntries().find(x => x.id === d.id); if (e) shareText(sheetText(e)); },
   syncSheet: () => { toast('Đang cập nhật lịch…'); syncSheet(true); },
   jobFromBooking: d => {
@@ -1352,5 +1385,10 @@ if (CLOUD) {
   route(); syncSheet(true);
 }
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => { }));
+  // Tự cập nhật: mỗi lần mở app kiểm tra bản mới; có bản mới thì tải lại trang 1 lần
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !reloading) { reloading = true; location.reload(); } });
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => { }));
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') navigator.serviceWorker.getRegistration().then(r => r?.update()).catch(() => { }); });
 }
