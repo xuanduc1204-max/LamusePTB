@@ -132,6 +132,7 @@ h1, h2, h3 { font-weight: 700; margin: 0; }
 .cal-dots { display: flex; gap: 2px; margin-top: 3px; flex-wrap: wrap; justify-content: center; max-width: 90%; }
 .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--brown-3); }
 .dot.b { background: #d39b3a; }
+.dot.s { background: var(--ok); }
 .cal-day.sel .dot { background: var(--cream); }
 .legend { display: flex; gap: 12px; font-size: 12px; color: var(--muted); margin: 6px 2px; }
 .legend .dot { display: inline-block; margin-right: 4px; }

@@ -75,6 +75,22 @@ Phân quyền được kiểm tra **trên máy chủ** (`firestore.rules`). Ngư
 Gói miễn phí của Firebase (Spark) cho 50.000 lượt đọc mỗi ngày, quá đủ cho một cửa hàng khoảng 10 người.
 Khi tạm mất mạng, app vẫn mở và ghi được. Dữ liệu sẽ tự gửi lên khi có mạng trở lại.
 
+## Đồng bộ Google Trang tính (ghi lịch vào Sheets → app tự cập nhật)
+
+Chủ chỉ cần ghi lịch vào file Google Trang tính như bình thường. App của chủ và nhân viên tự đọc lịch từ file này khi mở app, khi quay lại app và cứ mỗi 3 phút. **Chủ và nhân viên thấy cùng một lịch.**
+
+- App đọc các cột: `TÊN KHÁCH HÀNG`, `NGÀY THUÊ`, `GÓI THUÊ`, `THỜI LƯỢNG`, `ĐỊA ĐIỂM`, `GIỜ CHỤP`, `NV takecare`. Tên trong cột NV được ghép với hồ sơ nhân viên, ví dụ `Bình+Hưng`.
+- Cột **Cọc/PS** và cột chấm công **không** được gửi tới app.
+- Nhân viên có tên trong lịch bấm **⏱ Chấm công** ngay trên lịch đó. Giờ chụp được điền sẵn.
+
+**Gắn vào file (làm 1 lần):**
+1. Mở file trang tính, chọn **Tiện ích mở rộng → Apps Script**.
+2. Xoá code có sẵn, dán nội dung file `apps-script.gs`, rồi đổi `SECRET` thành một chuỗi bí mật.
+3. Bấm **Triển khai → Tùy chọn triển khai mới → Ứng dụng web**. Chọn *Thực thi dưới dạng: Tôi* và *Quyền truy cập: Bất kỳ ai*, rồi cấp quyền khi được hỏi.
+4. Chép URL vừa tạo, thêm `?key=<SECRET>` vào cuối, rồi dán vào app ở **⚙︎ Cài đặt → Đồng bộ lịch từ Google Trang tính → Lưu & kiểm tra**.
+
+Không có đúng `key` thì không ai đọc được lịch. Nếu nghi bị lộ link, đổi `SECRET` trong script rồi cập nhật lại link trong app.
+
 ## Dữ liệu lưu ở đâu? (chế độ offline)
 
 Dữ liệu lưu **trên chính điện thoại** (bộ nhớ trình duyệt). Để chuyển dữ liệu sang máy khác: vào **Cài đặt → Sao lưu** để tạo file `.json`, gửi file đi, rồi máy kia vào **Khôi phục / nhập file** và chọn **Gộp**.
