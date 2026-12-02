@@ -91,12 +91,21 @@ function defaults() {
     settings: { bizName: 'Lamuse Photobooth', phone: '', address: '', travelRate: 25000, workRate: 50000, defaultTravel: 1 },
     packages: DEFAULT_PACKAGES.map(p => ({ id: uid(), ...p })),
     staff: DEFAULT_STAFF.map(n => ({ id: uid(), name: n, phone: '', note: '', active: true })),
-    bookings: [], jobs: [], timesheets: [], adjustments: [], payments: [],
+    bookings: [], jobs: [], timesheets: [], adjustments: [], payments: [], schedule: [],
   };
 }
 function emptyDb() {
-  return { version: 1, settings: { ...defaults().settings }, packages: [], staff: [], bookings: [], jobs: [], timesheets: [], adjustments: [], payments: [] };
+  return { version: 1, settings: { ...defaults().settings }, packages: [], staff: [], bookings: [], jobs: [], timesheets: [], adjustments: [], payments: [], schedule: [] };
 }
+// Bản "lịch thuê rút gọn" cho nhân viên xem: KHÔNG có giá, cọc, SĐT khách, ghi chú
+function buildSchedule() {
+  return db.bookings.filter(b => b.status !== 'cancel').map(b => ({
+    id: b.id, date: b.date, shootTime: b.shootTime || '', hours: b.hours || 0, location: b.location || '',
+    eventType: b.eventType || '', packageName: b.packageName || '', customer: b.customer || '', status: b.status,
+  }));
+}
+// Nguồn lịch thuê hiển thị trên lịch: chủ/quản lý dùng bản đầy đủ, nhân viên dùng bản rút gọn
+const bkSource = () => (isAdmin() ? db.bookings : (db.schedule || [])).filter(b => b.status !== 'cancel');
 function load() {
   if (CLOUD) return emptyDb(); // dữ liệu sẽ được tải từ máy chủ
   try {
@@ -110,7 +119,10 @@ function load() {
 }
 let db = load();
 function save() {
-  if (CLOUD) { window.LPTB_cloud?.save(db); return; }
+  if (CLOUD) {
+    if (isAdmin()) db.schedule = buildSchedule();
+    window.LPTB_cloud?.save(db); return;
+  }
   try { localStorage.setItem(STORE_KEY, JSON.stringify(db)); }
   catch (e) { alert('Không lưu được dữ liệu: ' + e.message); }
 }
@@ -202,8 +214,13 @@ function bookingMini(b) {
     <div class="row between"><h3>${esc(b.customer)}</h3><span class="chip ${BK_STATUS[b.status]?.c}">${BK_STATUS[b.status]?.t}</span></div>
     <div class="small">🧾 ${esc(b.packageName || '')} · ${esc(b.eventType || '')} · ${esc(b.shootTime || '')}</div>
     <div class="small">📍 ${mapLink(b.location)}</div>
-    <div class="btns mt"><button class="btn sm" data-act="jobFromBooking" data-id="${b.id}">+ Tạo job từ lịch thuê</button></div>
+    ${isAdmin() ? `<div class="btns mt"><button class="btn sm" data-act="jobFromBooking" data-id="${b.id}">+ Tạo job từ lịch thuê</button></div>`
+      : '<div class="small muted mt">⏳ Lịch khách đã book – chưa xếp nhân viên</div>'}
   </div>`;
+}
+function bookingMiniDated(b) {
+  const d = parseYmd(b.date);
+  return `<div class="list-item"><div class="date-badge"><div class="w">${WD[d.getDay()]}</div><div class="d">${pad(d.getDate())}</div><div class="m">Th${d.getMonth() + 1}</div></div><div class="grow">${bookingMini(b)}</div></div>`;
 }
 const VIEWS = {};
 const VIEW_MOUNT = {};
@@ -211,8 +228,11 @@ const VIEW_MOUNT = {};
 VIEWS.jobs = () => {
   const seg = `<div class="seg mb"><button data-act="jobsMode" data-v="cal" class="${ui.jobsMode === 'cal' ? 'on' : ''}">Lịch tháng</button><button data-act="jobsMode" data-v="list" class="${ui.jobsMode === 'list' ? 'on' : ''}">Danh sách sắp tới</button></div>`;
   if (ui.jobsMode === 'list') {
-    const list = db.jobs.filter(j => j.date >= today()).sort(byDate);
-    return pendingUsersCard() + seg + (list.length ? list.map(jobCard).join('') : emptyBox('📅', 'Chưa có job sắp tới', isAdmin() ? 'Bấm + để lên lịch job' : '')) + (isAdmin() ? fab('newJob') : '');
+    const items = [
+      ...db.jobs.filter(j => j.date >= today()).map(j => ({ k: j.date + (j.shootStart || ''), html: jobCard(j) })),
+      ...bkSource().filter(b => b.date >= today() && !db.jobs.some(j => j.bookingId === b.id)).map(b => ({ k: b.date + (b.shootTime || ''), html: bookingMiniDated(b) })),
+    ].sort((a, b) => a.k.localeCompare(b.k));
+    return pendingUsersCard() + seg + (items.length ? items.map(x => x.html).join('') : emptyBox('📅', 'Chưa có lịch sắp tới', isAdmin() ? 'Bấm + để lên lịch job' : 'Lịch sẽ hiện ở đây khi chủ cửa hàng thêm lịch thuê hoặc xếp job')) + (isAdmin() ? fab('newJob') : '');
   }
   const [y, m] = ui.calMonth.split('-').map(Number);
   const first = new Date(y, m - 1, 1);
@@ -220,7 +240,7 @@ VIEWS.jobs = () => {
   const start = new Date(y, m - 1, 1 - startOffset);
   const jobsByDay = {}, bkByDay = {};
   db.jobs.forEach(j => (jobsByDay[j.date] = (jobsByDay[j.date] || 0) + 1));
-  db.bookings.filter(b => b.status !== 'cancel' && !db.jobs.some(j => j.bookingId === b.id)).forEach(b => (bkByDay[b.date] = (bkByDay[b.date] || 0) + 1));
+  bkSource().filter(b => !db.jobs.some(j => j.bookingId === b.id)).forEach(b => (bkByDay[b.date] = (bkByDay[b.date] || 0) + 1));
   let cells = '';
   for (let i = 0; i < 42; i++) {
     const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
@@ -230,7 +250,7 @@ VIEWS.jobs = () => {
     if (i >= 34 && d.getMonth() !== m - 1 && (i + 1) % 7 === 0) break;
   }
   const dayJobs = db.jobs.filter(j => j.date === ui.selDay).sort(byDate);
-  const dayBk = db.bookings.filter(b => b.date === ui.selDay && b.status !== 'cancel' && !db.jobs.some(j => j.bookingId === b.id));
+  const dayBk = bkSource().filter(b => b.date === ui.selDay && !db.jobs.some(j => j.bookingId === b.id));
   const monthName = first.toLocaleDateString('vi-VN', { month: 'long', year: 'numeric' });
   return pendingUsersCard() + seg + `<div class="card">
       <div class="cal-head">
@@ -1166,7 +1186,8 @@ let _rt;
 window.LPTB = {
   CLOUD, session, defaults, emptyDb, toast, esc,
   get db() { return db; }, set db(v) { db = v; },
-  start() { applyRoleUI(); route(); },
+  // Khi chủ/quản lý mở app: đồng bộ lại lịch rút gọn cho nhân viên (kể cả lịch thuê đã có từ trước)
+  start() { applyRoleUI(); if (CLOUD && isAdmin()) save(); route(); },
   refresh() { clearTimeout(_rt); _rt = setTimeout(() => { if (!document.body.classList.contains('gate')) route(); }, 120); },
 };
 if (CLOUD) {

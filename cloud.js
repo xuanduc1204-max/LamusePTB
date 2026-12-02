@@ -6,7 +6,8 @@
  */
 const L = window.LPTB;
 const FB_VERSION = '10.12.2';
-const COLS = ['packages', 'staff', 'bookings', 'jobs', 'timesheets', 'adjustments', 'payments'];
+// schedule = lịch thuê rút gọn (không giá/cọc/SĐT) để nhân viên xem lịch sắp tới
+const COLS = ['packages', 'staff', 'bookings', 'schedule', 'jobs', 'timesheets', 'adjustments', 'payments'];
 const OWN_COLS = ['timesheets', 'adjustments', 'payments']; // nhân viên chỉ thấy phần của mình
 
 const cloud = window.LPTB_cloud = { users: [], online: navigator.onLine, save() { }, setUser() { }, signOut() { } };

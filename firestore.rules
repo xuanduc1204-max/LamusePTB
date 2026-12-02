@@ -33,6 +33,8 @@ service cloud.firestore {
 
     // Lịch thuê (khách hàng, doanh thu): chỉ quản lý
     match /bookings/{id} { allow read, write: if isAdmin(); }
+    // Lịch thuê rút gọn (không giá, cọc, SĐT khách) để nhân viên xem lịch sắp tới
+    match /schedule/{id} { allow read: if approved() || isAdmin(); allow write: if isAdmin(); }
 
     // Chấm công: nhân viên xem/thêm/sửa của chính mình khi chưa được trả lương
     match /timesheets/{id} {
