@@ -142,12 +142,18 @@ function defaults() {
     settings: { bizName: 'Lamuse Photobooth', phone: '', address: '', travelRate: 25000, workRate: 50000, defaultTravel: 1, setupHours: 1, backdropPrice: 500000 },
     packages: DEFAULT_PACKAGES.map(p => ({ id: uid(), ...p })),
     staff: DEFAULT_STAFF.map(n => ({ id: uid(), name: n, phone: '', note: '', active: true })),
-    bookings: [], jobs: [], timesheets: [], adjustments: [], payments: [], schedule: [],
+    bookings: [], jobs: [], timesheets: [], adjustments: [], payments: [], schedule: [], checks: [], photos: [],
   };
 }
 function emptyDb() {
-  return { version: 1, settings: { ...defaults().settings }, packages: [], staff: [], bookings: [], jobs: [], timesheets: [], adjustments: [], payments: [], schedule: [] };
+  return { version: 1, settings: { ...defaults().settings }, packages: [], staff: [], bookings: [], jobs: [], timesheets: [], adjustments: [], payments: [], schedule: [], checks: [], photos: [] };
 }
+/* ---- Máy chạy job & danh mục kiểm kê checkin/checkout ---- */
+const MACHINES = ['La', 'Mu', 'Se'];
+const CHECK_ITEMS = [
+  ['den', 'Đèn + chân'], ['cau', 'Cầu/choá đèn'], ['tram', 'Trâm cài'], ['hashtag', 'Hashtag'], ['kinh', 'Kính'],
+  ['but', 'Bút màu'], ['so', 'Sổ'], ['ocam', 'Ổ cắm chuyền'], ['giay', 'Giấy + mực đem dự phòng (nếu có)'],
+];
 // Bản "lịch thuê rút gọn" cho nhân viên xem: KHÔNG có giá, cọc, SĐT khách, ghi chú
 function buildSchedule() {
   return db.bookings.filter(b => b.status !== 'cancel').map(b => ({
@@ -251,9 +257,11 @@ function jobCard(j) {
         <div class="small">📸 Chụp: <b>${esc(j.shootStart || '--:--')} – ${esc(j.shootEnd || '--:--')}</b> · Gói ${fmtH(j.packageHours)}${num(j.overtime) ? ` · <span class="chip warn">+ PS ${otLabel(j.overtime)}</span>` : ''}</div>
         ${(j.backdrops || []).length ? `<div class="small">🎨 Backdrop: ${bdChips(j.backdrops)}</div>` : ''}
         <div class="small">🚗 Xuất phát: <b>${esc(j.departTime || '--:--')}</b> · Di chuyển + setup ${fmtH(j.travelHours)}</div>
+        ${machineLine(j.machines)}
         <div class="small">👥 ${(j.staffIds || []).length ? staffWithPhone(j.staffIds) : '<span class="chip warn">Chưa xếp NV</span>'}</div>
         ${bk ? `<div class="small muted">🧾 ${esc(bk.packageName || '')} · ${esc(bk.eventType || '')}</div>` : ''}
         ${j.note ? `<div class="small muted">📝 ${esc(j.note)}</div>` : ''}
+        ${checkStatusLine(j.id, isAdmin() || (j.staffIds || []).includes(session.staffId))}
         <div class="btns mt">
           ${isAdmin() ? `<button class="btn sm light" data-act="editJob" data-id="${j.id}">Sửa</button>` : ''}
           ${isAdmin() || (j.staffIds || []).includes(session.staffId) ? `<button class="btn sm light" data-act="tsFromJob" data-id="${j.id}">⏱ Chấm công</button>` : ''}
@@ -372,8 +380,10 @@ function sheetCard(e) {
         <div class="small">📍 ${mapLink(e.location) || '<span class="muted">chưa có địa điểm</span>'}</div>
         <div class="small">📸 Chụp: <b>${esc(e.shootTime || '--:--')} – ${esc(e.shootEnd || '--:--')}</b>${e.hours ? ' · Gói ' + fmtH(e.hours) : ''}${e.overtime ? ` · <span class="chip warn">+ PS ${otLabel(e.overtime)}</span>` : ''}</div>
         ${e.backdrops.length ? `<div class="small">🎨 Backdrop: ${bdChips(e.backdrops)}</div>` : ''}
+        ${machineLine(a?.machines)}
         <div class="small">👥 ${staffLine}</div>
         ${a?.note ? `<div class="small muted">📝 ${esc(a.note)}</div>` : ''}
+        ${checkStatusLine(e.id, canTs)}
         <div class="btns mt">
           ${isAdmin() ? `<button class="btn sm" data-act="assignSheet" data-id="${e.id}">👥 Xếp NV · giờ có mặt</button>` : ''}
           ${canTs ? `<button class="btn sm light" data-act="tsFromSheet" data-id="${e.id}">⏱ Chấm công</button>` : ''}
@@ -391,7 +401,7 @@ function sheetText(e) {
 👰 ${e.eventType ? e.eventType + ' ' : ''}${e.customer}${a?.customerPhone ? `\n📞 SĐT khách: ${a.customerPhone}` : ''}${a?.meetTime ? `\n🕒 CÓ MẶT XUẤT PHÁT: ${a.meetTime}` : ''}
 📍 ${e.location}
 ⏰ Giờ chụp: ${e.shootTime || '--:--'} – ${e.shootEnd || '--:--'}${e.hours ? ` (gói ${fmtH(e.hours)})` : ''}${e.overtime ? ` + phát sinh ${otLabel(e.overtime)}` : ''}${e.backdrops.length ? `\n🎨 Backdrop: ${e.backdrops.map(k => bdByKey(k).n).join(', ')}` : ''}
-🧭 Chỉ đường: ${e.location ? mapsDirUrl(e.location) : ''}
+🧭 Chỉ đường: ${e.location ? mapsDirUrl(e.location) : ''}${(a?.machines || []).length ? `\n🖨 Máy: ${a.machines.join(', ')}` : ''}
 👥 Nhân viên: ${(staff.length ? staff : e.staffNames).join(', ') || '(chưa xếp)'}${a?.note ? `\n📝 ${a.note}` : ''}`;
 }
 // Giới hạn tối đa 3 NV khi tick chọn
@@ -402,8 +412,137 @@ function bindStaffLimit(body) {
     const n = boxes.filter(b => b.checked).length, c = $('#staffCount', body);
     if (c) c.textContent = `Đã chọn ${n}/${MAX_STAFF}`;
   };
-  body.addEventListener('change', ev => { if (ev.target.name === 'staffIds') upd(ev); });
+  ($('#f', body) || body).addEventListener('change', ev => { if (ev.target.name === 'staffIds') upd(ev); });
   upd();
+}
+/* ---- Máy La / Mu / Se ---- */
+function machineChecks(selected = [], date = '', exceptJobId = '') {
+  const used = {};
+  db.jobs.filter(j => j.date === date && j.id !== exceptJobId).forEach(j => (j.machines || []).forEach(m => (used[m] = j.customer || 'job khác')));
+  return `<div class="checks machine-checks">${MACHINES.map(m => `<label><input type="checkbox" name="machines" value="${m}" ${selected.includes(m) ? 'checked' : ''}>
+    <span><b>Máy ${m}</b>${used[m] ? `<br><span class="chip warn" title="${esc(used[m])}">đã chạy job khác</span>` : ''}</span></label>`).join('')}</div>`;
+}
+const machineLine = ms => (ms || []).length ? `<div class="small">🖨 Máy: ${ms.map(m => `<span class="machine-tag">${esc(m)}</span>`).join(' ')}</div>` : '';
+
+/* ============ Checkin đầu ca / Checkout cuối ca (kiểm kê đồ + ảnh) ============ */
+const checkOf = (jobKey, type) => (db.checks || []).find(c => c.jobKey === jobKey && c.type === type);
+const CHECK_NAME = { in: 'Checkin đầu ca', out: 'Checkout cuối ca' };
+// So sánh checkout với checkin → danh sách món thiếu
+function checkDiff(jobKey) {
+  const ci = checkOf(jobKey, 'in'), co = checkOf(jobKey, 'out');
+  if (!ci || !co) return [];
+  return CHECK_ITEMS.map(([k, n]) => ({ k, n, d: num(co.items?.[k]) - num(ci.items?.[k]) })).filter(x => x.d < 0);
+}
+function checkStatusLine(jobKey, canDo) {
+  const ci = checkOf(jobKey, 'in'), co = checkOf(jobKey, 'out'), miss = checkDiff(jobKey);
+  const t = c => new Date(c.at).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
+  const part = (c, type) => c
+    ? `<button class="chk ${type === 'out' && miss.length ? 'bad' : 'ok'}" data-act="openCheck" data-key="${esc(jobKey)}" data-type="${type}">✅ ${type === 'in' ? 'Checkin' : 'Checkout'} ${t(c)} · ${esc(c.byName || '')} · 📷${c.photoCount || 0}</button>`
+    : (canDo ? `<button class="chk todo" data-act="openCheck" data-key="${esc(jobKey)}" data-type="${type}">📦 ${type === 'in' ? 'Checkin đầu ca' : 'Checkout cuối ca'}</button>`
+      : `<span class="chk none">⏳ Chưa ${type === 'in' ? 'checkin' : 'checkout'}</span>`);
+  return `<div class="chk-row">${part(ci, 'in')}${part(co, 'out')}</div>
+    ${miss.length ? `<div class="small" style="color:var(--bad)">⚠️ Thiếu khi checkout: ${miss.map(x => `${esc(x.n)} ${-x.d}`).join(', ')}</div>` : ''}`;
+}
+function checkText(c, title) {
+  const d = parseYmd(c.date);
+  return `${CHECK_NAME[c.type]} ngày ${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}${title ? `\n(${title})` : ''}
+${CHECK_ITEMS.map(([k, n]) => `${n}: ${c.items?.[k] ?? ''}`).join('\n')}${c.note ? `\nGhi chú: ${c.note}` : ''}
+Người kiểm: ${c.byName || ''} · ${c.photoCount || 0} ảnh trong app`;
+}
+// Ảnh: nén ~1000px JPEG để lưu nhẹ trên máy chủ
+async function compressImage(file, max = 1100, q = 0.62) {
+  const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(file); });
+  const s = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+  const c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * s); c.height = Math.round(img.naturalHeight * s);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(img.src);
+  return c.toDataURL('image/jpeg', q);
+}
+// Kho ảnh: máy chủ (trực tuyến) hoặc bộ nhớ máy (offline)
+const photoStore = {
+  list: async key => window.LPTB_cloud?.photos ? window.LPTB_cloud.photos.list(key) : (db.photos || []).filter(p => p.jobKey === key),
+  add: async p => { if (window.LPTB_cloud?.photos) return window.LPTB_cloud.photos.add(p); (db.photos = db.photos || []).push(p); save(); },
+  del: async id => { if (window.LPTB_cloud?.photos) return window.LPTB_cloud.photos.del(id); db.photos = (db.photos || []).filter(p => p.id !== id); save(); },
+};
+function checkForm(jobKey, type, info = {}) {
+  const ex = checkOf(jobKey, type), ci = type === 'out' ? checkOf(jobKey, 'in') : null;
+  const items = ex?.items || (ci ? { ...ci.items } : {});
+  const canEdit = isAdmin() || !!session.staffId;
+  let pending = []; // ảnh mới chưa tải lên: {id, data}
+  let removed = [];
+  openSheet(`📦 ${CHECK_NAME[type]}`, `<form class="form" id="f">
+    <div class="small"><b>${esc(info.title || '')}</b>${info.date ? ` · 🗓 ${fmtDate(info.date)}` : ''}</div>
+    ${type === 'out' && !ci ? '<div class="hint" style="color:var(--warn)">⚠️ Job này chưa có checkin đầu ca.</div>' : ''}
+    ${type === 'out' && ci ? '<div class="hint">Số lượng điền sẵn theo lúc checkin – sửa lại theo số thực tế mang về. Ô đỏ = bị thiếu.</div>' : '<div class="hint">Điền số lượng từng món mang đi. Món không mang để 0.</div>'}
+    <div class="check-list">${CHECK_ITEMS.map(([k, n]) => `<div class="check-item" data-k="${k}">
+      <span class="grow">${esc(n)}${ci ? `<span class="tiny muted"> · checkin: ${esc(ci.items?.[k] ?? 0)}</span>` : ''}</span>
+      <button type="button" class="btn sm light step" data-d="-1">−</button>
+      <input type="number" min="0" inputmode="numeric" name="it_${k}" value="${esc(items[k] ?? '')}" placeholder="0" ${canEdit ? '' : 'readonly'}>
+      <button type="button" class="btn sm light step" data-d="1">+</button></div>`).join('')}</div>
+    <label>📷 Hình ảnh ${type === 'in' ? 'checkin' : 'checkout'} * (chụp toàn bộ đồ)</label>
+    <div class="photo-grid" id="photos"><div class="small muted">Đang tải ảnh…</div></div>
+    ${canEdit ? `<div class="btns mt">
+      <label class="btn sm">📷 Chụp ảnh<input type="file" accept="image/*" capture="environment" multiple hidden id="cam"></label>
+      <label class="btn sm light">🖼 Chọn từ máy<input type="file" accept="image/*" multiple hidden id="gal"></label></div>` : ''}
+    <label>Ghi chú</label><textarea name="note" placeholder="VD: 1 bóng đèn bị hỏng">${esc(ex?.note || '')}</textarea>
+    <div class="calc" id="calc"></div>
+    <div class="form-actions">
+      ${ex ? `<button type="button" class="btn light" data-act="shareCheck" data-key="${esc(jobKey)}" data-type="${type}">↗ Gửi nhóm</button>` : ''}
+      ${canEdit ? `<button class="btn" type="submit" id="saveChk">Lưu ${type === 'in' ? 'checkin' : 'checkout'}</button>` : ''}
+    </div></form>`, async body => {
+    const f = $('#f', body), grid = $('#photos', body);
+    let saved = [];
+    const draw = () => {
+      const all = [...saved.filter(p => !removed.includes(p.id)), ...pending];
+      grid.innerHTML = all.length ? all.map(p => `<div class="ph"><img src="${p.data}" alt="" data-zoom>${canEdit ? `<button type="button" class="ph-del" data-pid="${p.id}">✕</button>` : ''}</div>`).join('')
+        : '<div class="small muted">Chưa có ảnh.</div>';
+    };
+    const calc = () => {
+      const rows = $$('.check-item', body);
+      let miss = [];
+      rows.forEach(r => {
+        const k = r.dataset.k, v = num($('input', r).value);
+        const bad = ci && v < num(ci.items?.[k]);
+        r.classList.toggle('bad', !!bad);
+        if (bad) miss.push(`${CHECK_ITEMS.find(x => x[0] === k)[1]} ${num(ci.items?.[k]) - v}`);
+      });
+      $('#calc', body).innerHTML = ci ? (miss.length ? `<span style="color:var(--bad)">⚠️ Thiếu so với checkin: ${esc(miss.join(', '))}</span>` : '✅ Đủ đồ so với lúc checkin') : `Tổng ${rows.reduce((s, r) => s + num($('input', r).value), 0)} món`;
+    };
+    f.addEventListener('click', ev => {
+      const st = ev.target.closest('.step'); if (st && canEdit) { const inp = $('input', st.parentElement); inp.value = Math.max(0, num(inp.value) + num(st.dataset.d)); calc(); }
+      const del = ev.target.closest('.ph-del'); if (del) { const id = del.dataset.pid; if (pending.some(p => p.id === id)) pending = pending.filter(p => p.id !== id); else removed.push(id); draw(); }
+      const z = ev.target.closest('[data-zoom]');
+      if (z) { const ov = document.createElement('div'); ov.className = 'ph-zoom'; ov.innerHTML = `<img src="${z.src}" alt="">`; ov.onclick = () => ov.remove(); document.body.appendChild(ov); }
+    });
+    const addFiles = async files => {
+      for (const file of files) { try { pending.push({ id: uid(), data: await compressImage(file) }); } catch { toast('Không đọc được ảnh'); } }
+      draw();
+    };
+    $('#cam', body)?.addEventListener('change', ev => addFiles([...ev.target.files]));
+    $('#gal', body)?.addEventListener('change', ev => addFiles([...ev.target.files]));
+    f.addEventListener('input', calc); calc();
+    try { saved = (await photoStore.list(jobKey)).filter(p => p.type === type); } catch (e) { toast('Không tải được ảnh: ' + e.message); }
+    draw();
+    f.onsubmit = async ev => {
+      ev.preventDefault();
+      const keep = saved.filter(p => !removed.includes(p.id)).length;
+      if (keep + pending.length === 0) return alert('Cần chụp ít nhất 1 ảnh đồ đạc để ' + (type === 'in' ? 'checkin' : 'checkout') + '.');
+      const o = formData(f), btn = $('#saveChk', body);
+      btn.disabled = true; btn.textContent = 'Đang tải ảnh…';
+      try {
+        for (const p of pending) await photoStore.add({ id: p.id, jobKey, type, data: p.data, uid: session.uid || '', staffId: session.staffId || '', at: Date.now() });
+        for (const id of removed) await photoStore.del(id);
+      } catch (e) { btn.disabled = false; btn.textContent = 'Lưu'; return alert('Lỗi tải ảnh: ' + e.message); }
+      const data = {
+        jobKey, type, date: info.date || today(), title: info.title || '', staffId: session.staffId || '', byName: session.staffId ? staffName(session.staffId) : (session.name || 'Quản lý'),
+        items: Object.fromEntries(CHECK_ITEMS.map(([k]) => [k, num(o['it_' + k])])), note: o.note.trim(), photoCount: keep + pending.length, at: Date.now(),
+      };
+      db.checks = db.checks || [];
+      if (ex) Object.assign(db.checks.find(c => c.id === ex.id), data); else db.checks.push({ id: uid(), ...data });
+      save(); closeSheet(); rerender();
+      const miss = checkDiff(jobKey);
+      toast(type === 'out' && miss.length ? `Đã checkout – THIẾU: ${miss.map(x => x.n + ' ' + -x.d).join(', ')}` : `Đã lưu ${CHECK_NAME[type].toLowerCase()}`);
+    };
+  });
 }
 function assignForm(entryId) {
   const e = sheetEntries().find(x => x.id === entryId); if (!e) return toast('Không tìm thấy lịch – bấm Làm mới');
@@ -420,6 +559,7 @@ function assignForm(entryId) {
     <div class="row between"><label>👥 Nhân viên đi job (tối đa ${MAX_STAFF})</label><span class="chip" id="staffCount"></span></div>
     ${staffChecks(sel, e.date, a.id || '')}
     ${e.staffNames.length ? `<div class="hint">Trang tính đang ghi: ${esc(e.staffNames.join(' + '))}</div>` : ''}
+    <label>🖨 Máy chạy job</label>${machineChecks(a.machines || [], e.date, a.id || '')}
     <label>📝 Ghi chú cho nhân viên (đồ mang theo, liên hệ...)</label><textarea name="note">${esc(a.note || '')}</textarea>
     <div class="form-actions">
       ${a.id ? `<button type="button" class="btn danger" data-act="unassignSheet" data-id="${a.id}">Bỏ xếp</button>` : ''}
@@ -433,6 +573,7 @@ function assignForm(entryId) {
         sheetKey: e.id, fromSheet: true, date: e.date, customer: `${e.eventType ? e.eventType + ' ' : ''}${e.customer}`, location: e.location,
         shootStart: e.shootTime, shootEnd: e.shootEnd, packageHours: e.hours, overtime: e.overtime, backdrops: e.backdrops,
         staffIds: o._all('staffIds').slice(0, MAX_STAFF), meetTime: o.meetTime, customerPhone: o.customerPhone.trim(), note: o.note.trim(),
+        machines: o._all('machines'),
       };
       if (a.id) Object.assign(db.jobs.find(j => j.id === a.id), data);
       else db.jobs.push({ id: uid(), createdAt: Date.now(), travelHours: db.settings.defaultTravel, departTime: '', bookingId: '', ...data });
@@ -552,6 +693,7 @@ function jobForm(id, preset = {}) {
     </div>
     <label>➕ Phát sinh giờ chụp</label>${overtimeSelect('overtime', j.overtime)}
     <label>🎨 Backdrop mang theo</label>${backdropChecks('backdrops', j.backdrops || [])}
+    <label>🖨 Máy chạy job</label>${machineChecks(j.machines || [], j.date, id || '')}
     <div class="row between"><label>👥 Nhân viên đi làm (tối đa ${MAX_STAFF})</label><span class="chip" id="staffCount"></span></div><div id="staffBox">${staffChecks(j.staffIds, j.date, id)}</div>
     <label>Ghi chú (đồ mang theo, liên hệ...)</label><textarea name="note">${esc(j.note)}</textarea>
     <div class="calc" id="calc"></div>
@@ -590,7 +732,7 @@ function jobForm(id, preset = {}) {
         date: o.date, customer: o.customer.trim(), location: o.location.trim(), departTime: o.departTime,
         travelHours: num(o.travelHours), shootStart: o.shootStart, packageHours: num(o.packageHours),
         shootEnd: o.shootEnd || addHours(o.shootStart, o.packageHours), staffIds: o._all('staffIds').slice(0, MAX_STAFF), note: o.note.trim(), bookingId: o.bookingId,
-        overtime: num(o.overtime), backdrops: o._all('backdrops'), meetTime: o.meetTime, customerPhone: o.customerPhone.trim(),
+        overtime: num(o.overtime), backdrops: o._all('backdrops'), meetTime: o.meetTime, customerPhone: o.customerPhone.trim(), machines: o._all('machines'),
       };
       if (id) Object.assign(db.jobs.find(x => x.id === id), data);
       else db.jobs.push({ id: uid(), createdAt: Date.now(), ...data });
@@ -607,7 +749,7 @@ function jobText(j) {
 📍 ${j.location || ''}
 🚗 Xuất phát: ${j.departTime || '--:--'} (di chuyển + setup ${fmtH(j.travelHours)})
 ⏰ Giờ chụp: ${j.shootStart || '--:--'} – ${j.shootEnd || '--:--'} (gói ${fmtH(j.packageHours)})${num(j.overtime) ? ` + phát sinh ${otLabel(j.overtime)}` : ''}${(j.backdrops || []).length ? `\n🎨 Backdrop: ${j.backdrops.map(k => bdByKey(k)?.n).filter(Boolean).join(', ')}` : ''}
-🧭 Chỉ đường: ${j.location ? mapsDirUrl(j.location) : ''}
+🧭 Chỉ đường: ${j.location ? mapsDirUrl(j.location) : ''}${(j.machines || []).length ? `\n🖨 Máy: ${j.machines.join(', ')}` : ''}
 👥 Nhân viên:
 ${staff.map(s => '  • ' + s).join('\n') || '  (chưa xếp)'}${j.note ? '\n📝 ' + j.note : ''}`;
 }
@@ -1173,7 +1315,7 @@ function accessCard() {
     </div>`).join('') || '<div class="small muted">Chưa có ai đăng ký.</div>'}
   </div>`;
 }
-const APP_VERSION = '1.7.0';
+const APP_VERSION = '1.8.0';
 /* ============ Hướng dẫn sử dụng (cho nhân viên) ============ */
 function helpHtml() {
   const S = db.settings, setup = fmtH(S.setupHours ?? 1);
@@ -1195,7 +1337,15 @@ function helpHtml() {
     <li>Bấm <b>↗ Gửi nhóm</b> để gửi lịch qua Zalo.</li>
   </ol></div>
 
-  <div class="card"><h3>⏱ 3. Chấm công ngay sau mỗi job</h3>
+  <div class="card"><h3>📦 3. Checkin đầu ca & Checkout cuối ca (kiểm kê đồ)</h3><ol>
+    <li><b>Trước khi đi:</b> trên lịch job bấm <b>📦 Checkin đầu ca</b> → điền số lượng từng món (Đèn + chân, Cầu/choá đèn, Trâm cài, Hashtag, Kính, Bút màu, Sổ, Ổ cắm chuyền, Giấy + mực dự phòng) → <b>📷 Chụp ảnh</b> toàn bộ đồ → <b>Lưu checkin</b>.</li>
+    <li><b>Sau khi xong job:</b> bấm <b>📦 Checkout cuối ca</b> → số lượng điền sẵn theo lúc checkin, sửa lại theo số thực tế mang về → chụp ảnh → <b>Lưu checkout</b>.</li>
+    <li>Món nào mang về <b>ít hơn</b> lúc checkin sẽ báo <b style="color:var(--bad)">đỏ – thiếu</b> để quản lý kiểm tra.</li>
+    <li>Bắt buộc có <b>ít nhất 1 ảnh</b>. Bấm <b>↗ Gửi nhóm</b> để gửi bảng kiểm kê vào Zalo.</li>
+    <li>🖨 Trên lịch ghi rõ job chạy <b>máy La / Mu / Se</b> – nhớ mang đúng máy.</li>
+  </ol></div>
+
+  <div class="card"><h3>⏱ 4. Chấm công ngay sau mỗi job</h3>
     <div class="formula">
       <b>Cách tính giờ công:</b><br>
       🛠 <b>Setup máy:</b> cộng cố định <b>+${setup}</b> mỗi job.<br>
@@ -1215,10 +1365,10 @@ function helpHtml() {
     <div class="small mt muted">Ví dụ: đi 35 phút + về 40 phút + setup ${setup} → di chuyển & setup = ${fmtH(num(S.setupHours ?? 1) + 75 / 60)}; chụp 2 tiếng + khách phát sinh 30 phút → giờ làm = 2,5h.</div>
   </div>
 
-  <div class="card"><h3>💰 4. Xem lương</h3>
+  <div class="card"><h3>💰 5. Xem lương</h3>
     <div class="small">Tab <b>💰 Lương</b> chỉ hiện khi chủ cửa hàng mở quyền cho bạn. Bạn chỉ xem được phiếu lương của chính mình.</div></div>
 
-  <div class="card"><h3>🔧 5. Gặp lỗi?</h3><ul>
+  <div class="card"><h3>🔧 6. Gặp lỗi?</h3><ul>
     <li>Không thấy lịch mới: bấm <b>↻ Làm mới</b> ở tab Lịch job.</li>
     <li>App có vẻ cũ: vào <b>⚙︎ → 🔧 Kiểm tra app → ⟳ Cập nhật app</b> (phiên bản mới nhất: <b>v${APP_VERSION}</b>).</li>
     <li>Báo "chưa gắn hồ sơ nhân viên": nhắn chủ cửa hàng gắn tài khoản với tên bạn.</li>
@@ -1513,6 +1663,12 @@ const ACTIONS = {
   tsFromJob: d => tsFromJob(d.id),
   tsFromSheet: d => tsFromSheet(d.id),
   assignSheet: d => assignForm(d.id),
+  openCheck: d => {
+    const e = sheetEntries().find(x => x.id === d.key), j = db.jobs.find(x => x.id === d.key);
+    const info = e ? { date: e.date, title: `${e.eventType ? e.eventType + ' ' : ''}${e.customer}` } : j ? { date: j.date, title: j.customer } : (() => { const c = checkOf(d.key, d.type); return { date: c?.date, title: c?.title }; })();
+    checkForm(d.key, d.type, info);
+  },
+  shareCheck: d => { const c = checkOf(d.key, d.type); if (c) shareText(checkText(c, c.title)); },
   mineOnly: () => { ui.mineOnly = !ui.mineOnly; rerender(); },
   unassignSheet: d => {
     if (!confirm('Bỏ xếp nhân viên, giờ có mặt và SĐT khách của lịch này?')) return;

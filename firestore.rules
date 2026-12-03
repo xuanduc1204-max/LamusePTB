@@ -33,6 +33,19 @@ service cloud.firestore {
 
     // Lịch thuê (khách hàng, doanh thu): chỉ quản lý
     match /bookings/{id} { allow read, write: if isAdmin(); }
+    // Checkin/checkout kiểm kê đồ: người đã duyệt xem; nhân viên ghi dưới tên mình; quản lý toàn quyền
+    match /checks/{id} {
+      allow read: if approved() || isAdmin();
+      allow create, update: if isAdmin() || (approved() && request.resource.data.staffId == myStaffId());
+      allow delete: if isAdmin();
+    }
+    // Ảnh checkin/checkout (đã nén, < 1MB/ảnh)
+    match /photos/{id} {
+      allow read: if approved() || isAdmin();
+      allow create: if (isAdmin() || approved()) && request.resource.data.uid == request.auth.uid
+                    && request.resource.data.data is string && request.resource.data.data.size() < 1000000;
+      allow delete: if isAdmin() || (approved() && resource.data.uid == request.auth.uid);
+    }
     // Lịch thuê rút gọn (không giá, cọc, SĐT khách) để nhân viên xem lịch sắp tới
     match /schedule/{id} { allow read: if approved() || isAdmin(); allow write: if isAdmin(); }
 

@@ -7,7 +7,8 @@
 const L = window.LPTB;
 const FB_VERSION = '10.12.2';
 // schedule = lịch thuê rút gọn (không giá/cọc/SĐT) để nhân viên xem lịch sắp tới
-const COLS = ['packages', 'staff', 'bookings', 'schedule', 'jobs', 'timesheets', 'adjustments', 'payments'];
+// checks = checkin/checkout kiểm kê đồ (ảnh nằm riêng ở 'photos', chỉ tải khi mở)
+const COLS = ['packages', 'staff', 'bookings', 'schedule', 'jobs', 'timesheets', 'adjustments', 'payments', 'checks'];
 const OWN_COLS = ['timesheets', 'adjustments', 'payments']; // nhân viên chỉ thấy phần của mình
 
 const cloud = window.LPTB_cloud = { users: [], online: navigator.onLine, save() { }, setUser() { }, signOut() { } };
@@ -100,6 +101,15 @@ async function main() {
       ops.slice(i, i + 400).forEach(fn => fn(batch));
       batch.commit().catch(e => { console.error(e); L.toast('Lỗi lưu lên máy chủ: ' + errMsg(e)); });
     }
+  };
+  // Ảnh checkin/checkout: mỗi ảnh 1 tài liệu (đã nén ~100–200KB), tải theo job khi cần
+  cloud.photos = {
+    list: async jobKey => {
+      const s = await F.getDocs(F.query(F.collection(fs, 'photos'), F.where('jobKey', '==', jobKey)));
+      return s.docs.map(d => ({ ...d.data(), id: d.id })).sort((a, b) => (a.at || 0) - (b.at || 0));
+    },
+    add: p => F.setDoc(F.doc(fs, 'photos', p.id), p),
+    del: id => F.deleteDoc(F.doc(fs, 'photos', id)),
   };
   cloud.setUser = (uid, patch) => F.updateDoc(F.doc(fs, 'users', uid), patch).catch(e => { L.toast(errMsg(e)); throw e; });
   cloud.signOut = async () => { unsubs.forEach(u => u()); unsubs = []; await A.signOut(auth); location.hash = ''; location.reload(); };
