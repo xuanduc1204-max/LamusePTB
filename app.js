@@ -245,12 +245,13 @@ function jobCard(j) {
     <div class="list-item">
       <div class="date-badge"><div class="w">${WD[d.getDay()]}</div><div class="d">${pad(d.getDate())}</div><div class="m">Th${d.getMonth() + 1}</div></div>
       <div class="grow">
-        <div class="row between"><h3>${esc(j.customer || 'Job')}</h3>${jobHasTs(j) ? '<span class="chip ok">Đã chấm công</span>' : (j.date <= today() ? '<span class="chip warn">Chưa chấm công</span>' : '')}</div>
+        <div class="row between"><h3>${esc(j.customer || 'Job')}</h3>${jobHasTs(j) ? '<span class="chip ok">Đã chấm công</span>' : (j.date <= today() ? '<span class="chip warn">Chưa chấm công</span>' : ((j.staffIds || []).includes(session.staffId) && !isAdmin() ? '<span class="chip ok">Lịch của bạn</span>' : ''))}</div>
+        ${meetLine(j.meetTime, j.customerPhone)}
         <div class="small">📍 ${mapLink(j.location) || '<span class="muted">chưa có địa điểm</span>'}</div>
         <div class="small">📸 Chụp: <b>${esc(j.shootStart || '--:--')} – ${esc(j.shootEnd || '--:--')}</b> · Gói ${fmtH(j.packageHours)}${num(j.overtime) ? ` · <span class="chip warn">+ PS ${otLabel(j.overtime)}</span>` : ''}</div>
         ${(j.backdrops || []).length ? `<div class="small">🎨 Backdrop: ${bdChips(j.backdrops)}</div>` : ''}
         <div class="small">🚗 Xuất phát: <b>${esc(j.departTime || '--:--')}</b> · Di chuyển + setup ${fmtH(j.travelHours)}</div>
-        <div class="small">👥 ${jobStaffLine(j)}</div>
+        <div class="small">👥 ${(j.staffIds || []).length ? staffWithPhone(j.staffIds) : '<span class="chip warn">Chưa xếp NV</span>'}</div>
         ${bk ? `<div class="small muted">🧾 ${esc(bk.packageName || '')} · ${esc(bk.eventType || '')}</div>` : ''}
         ${j.note ? `<div class="small muted">📝 ${esc(j.note)}</div>` : ''}
         <div class="btns mt">
@@ -342,26 +343,39 @@ function sheetStatusLine() {
     <span class="${sheet.error ? '' : 'muted'}" style="${sheet.error ? 'color:var(--bad)' : ''}">📗 ${sheet.loading ? 'Đang cập nhật lịch từ trang tính…' : sheet.error ? esc(sheet.error) : `Lịch từ trang tính · cập nhật ${t}`}</span>
     <button class="btn sm ghost" data-act="syncSheet">↻ Làm mới</button></div>`;
 }
-// Nhân viên được chấm công lịch có tên mình, hoặc lịch chưa ghi tên NV (chủ duyệt lại khi trả lương)
-const canClockSheet = e => isAdmin() || (!!session.staffId && (e.staffIds.includes(session.staffId) || !e.staffNames.length));
+/* ---- Quản lý xếp NV / giờ có mặt / SĐT khách cho lịch trang tính (lưu thành job gắn sheetKey) ---- */
+const MAX_STAFF = 3;
+const assignOf = e => db.jobs.find(j => j.sheetKey === e.id);
+// NV hiệu lực: quản lý xếp trong app > cột NV takecare trong trang tính
+const entryStaff = e => { const a = assignOf(e); return a && (a.staffIds || []).length ? a.staffIds : e.staffIds; };
+// Nhân viên được chấm công lịch có tên mình, hoặc lịch chưa xếp NV (chủ duyệt lại khi trả lương)
+const canClockSheet = e => isAdmin() || (!!session.staffId && (entryStaff(e).includes(session.staffId)
+  || (!e.staffNames.length && !(assignOf(e)?.staffIds || []).length)));
+const staffWithPhone = ids => ids.map(id => { const s = staffById(id); return s ? `<span class="staff-tag">${esc(s.name)}${s.phone ? ` ${telLink(s.phone)}` : ''}</span>` : ''; }).filter(Boolean).join(' ');
+const meetLine = (meet, phone) => (meet || phone) ? `<div class="meet-line">${meet ? `<span>🕒 Có mặt xuất phát: <b>${esc(meet)}</b></span>` : ''}${phone ? `<span>📞 Khách: ${telLink(phone)}</span>` : ''}</div>` : '';
 function sheetCard(e) {
   const d = parseYmd(e.date);
+  const a = assignOf(e);
   const done = db.timesheets.some(t => t.sheetKey === e.id && (isAdmin() || t.staffId === session.staffId));
   const canTs = canClockSheet(e);
-  const matched = e.staffIds.map(id => { const s = staffById(id); return s ? `${esc(s.name)} (${telLink(s.phone)})` : ''; }).filter(Boolean);
-  const staffLine = matched.length
-    ? matched.join(', ') + (e.staffNames.length > matched.length ? ` <span class="muted">· ${esc(e.staffNames.join(' + '))}</span>` : '')
+  const ids = entryStaff(e);
+  const staffLine = (a && (a.staffIds || []).length) ? staffWithPhone(a.staffIds)
+    : ids.length ? staffWithPhone(ids) + (e.staffNames.length > ids.length ? ` <span class="muted">· ${esc(e.staffNames.join(' + '))}</span>` : '')
     : (e.staffNames.length ? esc(e.staffNames.join(' + ')) : '<span class="chip warn">Chưa xếp NV</span>');
-  return `<div class="card" style="border-left:4px solid var(--ok)">
+  const mine = !isAdmin() && ids.includes(session.staffId);
+  return `<div class="card" style="border-left:4px solid var(--ok)${mine ? ';box-shadow:0 0 0 2px var(--ok) inset' : ''}">
     <div class="list-item">
       <div class="date-badge"><div class="w">${WD[d.getDay()]}</div><div class="d">${pad(d.getDate())}</div><div class="m">Th${d.getMonth() + 1}</div></div>
       <div class="grow">
-        <div class="row between"><h3>${esc(e.eventType ? e.eventType + ' ' : '')}${esc(e.customer)}</h3>${done ? '<span class="chip ok">Đã chấm công</span>' : (e.date <= today() && canTs ? '<span class="chip warn">Chưa chấm công</span>' : '')}</div>
+        <div class="row between"><h3>${esc(e.eventType ? e.eventType + ' ' : '')}${esc(e.customer)}</h3>${done ? '<span class="chip ok">Đã chấm công</span>' : (e.date <= today() && canTs ? '<span class="chip warn">Chưa chấm công</span>' : (mine ? '<span class="chip ok">Lịch của bạn</span>' : ''))}</div>
+        ${meetLine(a?.meetTime, a?.customerPhone)}
         <div class="small">📍 ${mapLink(e.location) || '<span class="muted">chưa có địa điểm</span>'}</div>
         <div class="small">📸 Chụp: <b>${esc(e.shootTime || '--:--')} – ${esc(e.shootEnd || '--:--')}</b>${e.hours ? ' · Gói ' + fmtH(e.hours) : ''}${e.overtime ? ` · <span class="chip warn">+ PS ${otLabel(e.overtime)}</span>` : ''}</div>
         ${e.backdrops.length ? `<div class="small">🎨 Backdrop: ${bdChips(e.backdrops)}</div>` : ''}
         <div class="small">👥 ${staffLine}</div>
+        ${a?.note ? `<div class="small muted">📝 ${esc(a.note)}</div>` : ''}
         <div class="btns mt">
+          ${isAdmin() ? `<button class="btn sm" data-act="assignSheet" data-id="${e.id}">👥 Xếp NV · giờ có mặt</button>` : ''}
           ${canTs ? `<button class="btn sm light" data-act="tsFromSheet" data-id="${e.id}">⏱ Chấm công</button>` : ''}
           <button class="btn sm light" data-act="shareSheet" data-id="${e.id}">↗ Gửi nhóm</button>
         </div>
@@ -370,19 +384,66 @@ function sheetCard(e) {
   </div>`;
 }
 function sheetText(e) {
-  const staff = e.staffIds.map(id => { const s = staffById(id); return s ? `${s.name}${s.phone ? ' – ' + s.phone : ''}` : ''; }).filter(Boolean);
+  const a = assignOf(e);
+  const staff = entryStaff(e).map(id => { const s = staffById(id); return s ? `${s.name}${s.phone ? ' – ' + s.phone : ''}` : ''; }).filter(Boolean);
   return `📸 LỊCH ${db.settings.bizName.toUpperCase()}
 🗓 ${fmtDate(e.date)}
-👰 ${e.eventType ? e.eventType + ' ' : ''}${e.customer}
+👰 ${e.eventType ? e.eventType + ' ' : ''}${e.customer}${a?.customerPhone ? `\n📞 SĐT khách: ${a.customerPhone}` : ''}${a?.meetTime ? `\n🕒 CÓ MẶT XUẤT PHÁT: ${a.meetTime}` : ''}
 📍 ${e.location}
 ⏰ Giờ chụp: ${e.shootTime || '--:--'} – ${e.shootEnd || '--:--'}${e.hours ? ` (gói ${fmtH(e.hours)})` : ''}${e.overtime ? ` + phát sinh ${otLabel(e.overtime)}` : ''}${e.backdrops.length ? `\n🎨 Backdrop: ${e.backdrops.map(k => bdByKey(k).n).join(', ')}` : ''}
 🧭 Chỉ đường: ${e.location ? mapsDirUrl(e.location) : ''}
-👥 Nhân viên: ${(staff.length ? staff : e.staffNames).join(', ') || '(chưa xếp)'}`;
+👥 Nhân viên: ${(staff.length ? staff : e.staffNames).join(', ') || '(chưa xếp)'}${a?.note ? `\n📝 ${a.note}` : ''}`;
+}
+// Giới hạn tối đa 3 NV khi tick chọn
+function bindStaffLimit(body) {
+  const upd = ev => {
+    const boxes = $$('input[name=staffIds]', body), on = boxes.filter(b => b.checked);
+    if (on.length > MAX_STAFF && ev?.target) { ev.target.checked = false; toast(`Mỗi job tối đa ${MAX_STAFF} nhân viên`); }
+    const n = boxes.filter(b => b.checked).length, c = $('#staffCount', body);
+    if (c) c.textContent = `Đã chọn ${n}/${MAX_STAFF}`;
+  };
+  body.addEventListener('change', ev => { if (ev.target.name === 'staffIds') upd(ev); });
+  upd();
+}
+function assignForm(entryId) {
+  const e = sheetEntries().find(x => x.id === entryId); if (!e) return toast('Không tìm thấy lịch – bấm Làm mới');
+  const a = assignOf(e) || {};
+  const sel = (a.staffIds || []).length ? a.staffIds : e.staffIds.slice(0, MAX_STAFF);
+  openSheet('👥 Xếp nhân viên đi job', `<form class="form" id="f">
+    <div class="card" style="margin:10px 0 0"><b>${esc(e.eventType ? e.eventType + ' ' : '')}${esc(e.customer)}</b>
+      <div class="small">🗓 ${fmtDate(e.date)} · 📸 ${esc(e.shootTime || '--:--')} – ${esc(e.shootEnd || '--:--')}</div>
+      <div class="small">📍 ${mapLink(e.location) || '—'}</div></div>
+    <div class="two">
+      <div><label>🕒 Giờ có mặt để xuất phát</label><input type="time" name="meetTime" value="${esc(a.meetTime || '')}"></div>
+      <div><label>📞 SĐT khách</label><input type="tel" name="customerPhone" inputmode="tel" value="${esc(a.customerPhone || '')}" placeholder="09xx xxx xxx"></div>
+    </div>
+    <div class="row between"><label>👥 Nhân viên đi job (tối đa ${MAX_STAFF})</label><span class="chip" id="staffCount"></span></div>
+    ${staffChecks(sel, e.date, a.id || '')}
+    ${e.staffNames.length ? `<div class="hint">Trang tính đang ghi: ${esc(e.staffNames.join(' + '))}</div>` : ''}
+    <label>📝 Ghi chú cho nhân viên (đồ mang theo, liên hệ...)</label><textarea name="note">${esc(a.note || '')}</textarea>
+    <div class="form-actions">
+      ${a.id ? `<button type="button" class="btn danger" data-act="unassignSheet" data-id="${a.id}">Bỏ xếp</button>` : ''}
+      <button class="btn" type="submit">Lưu & báo NV</button>
+    </div></form>`, body => {
+    const f = $('#f', body);
+    bindStaffLimit(body);
+    f.onsubmit = ev => {
+      ev.preventDefault(); const o = formData(f);
+      const data = {
+        sheetKey: e.id, fromSheet: true, date: e.date, customer: `${e.eventType ? e.eventType + ' ' : ''}${e.customer}`, location: e.location,
+        shootStart: e.shootTime, shootEnd: e.shootEnd, packageHours: e.hours, overtime: e.overtime, backdrops: e.backdrops,
+        staffIds: o._all('staffIds').slice(0, MAX_STAFF), meetTime: o.meetTime, customerPhone: o.customerPhone.trim(), note: o.note.trim(),
+      };
+      if (a.id) Object.assign(db.jobs.find(j => j.id === a.id), data);
+      else db.jobs.push({ id: uid(), createdAt: Date.now(), travelHours: db.settings.defaultTravel, departTime: '', bookingId: '', ...data });
+      save(); closeSheet(); rerender(); toast('Đã xếp nhân viên – nhân viên sẽ thấy trên lịch');
+    };
+  });
 }
 function tsFromSheet(id) {
   const e = sheetEntries().find(x => x.id === id); if (!e) return toast('Không tìm thấy lịch này – bấm Làm mới');
   if (!isAdmin()) { const mine = db.timesheets.find(t => t.sheetKey === e.id && t.staffId === session.staffId); if (mine) return tsForm(mine.id); }
-  const nextStaff = isAdmin() ? e.staffIds.find(s => !db.timesheets.some(t => t.sheetKey === e.id && t.staffId === s)) : session.staffId;
+  const nextStaff = isAdmin() ? entryStaff(e).find(s => !db.timesheets.some(t => t.sheetKey === e.id && t.staffId === s)) : session.staffId;
   tsForm(null, {
     ...(nextStaff ? { staffId: nextStaff } : {}), date: e.date, jobId: '', sheetKey: e.id, location: e.location, fromSchedule: true,
     workStart: e.shootTime, workEnd: e.shootEnd, baseHours: hoursBetween(e.shootTime, e.shootEnd) || e.hours, overtime: e.overtime,
@@ -393,8 +454,8 @@ function tsFromSheet(id) {
 function calendarItems() {
   const SE = sheetEntries();
   return [
-    ...SE.map(e => ({ type: 's', date: e.date, k: e.date + (e.shootTime || ''), html: () => sheetCard(e) })),
-    ...db.jobs.filter(j => !inSheet(SE, j.date, j.customer)).map(j => ({ type: 'j', date: j.date, k: j.date + (j.shootStart || ''), html: () => jobCard(j) })),
+    ...SE.map(e => ({ type: 's', date: e.date, k: e.date + (e.shootTime || ''), mine: entryStaff(e).includes(session.staffId), html: () => sheetCard(e) })),
+    ...db.jobs.filter(j => !j.sheetKey && !inSheet(SE, j.date, j.customer)).map(j => ({ type: 'j', date: j.date, k: j.date + (j.shootStart || ''), mine: (j.staffIds || []).includes(session.staffId), html: () => jobCard(j) })),
     ...bkSource().filter(b => !db.jobs.some(j => j.bookingId === b.id) && !inSheet(SE, b.date, b.customer))
       .map(b => ({ type: 'b', date: b.date, k: b.date + (b.shootTime || ''), html: () => bookingMiniDated(b) })),
   ].sort((a, b) => a.k.localeCompare(b.k));
@@ -405,10 +466,11 @@ const VIEW_MOUNT = {};
 
 VIEWS.jobs = () => {
   const seg = `<div class="seg mb"><button data-act="jobsMode" data-v="cal" class="${ui.jobsMode === 'cal' ? 'on' : ''}">Lịch tháng</button><button data-act="jobsMode" data-v="list" class="${ui.jobsMode === 'list' ? 'on' : ''}">Danh sách sắp tới</button></div>`;
-  const ALL = calendarItems();
+  const mineBtn = !isAdmin() && session.staffId ? `<div class="btns mb"><button class="btn sm ${ui.mineOnly ? '' : 'light'}" data-act="mineOnly">${ui.mineOnly ? '✓ ' : ''}👤 Chỉ lịch của tôi</button></div>` : '';
+  const ALL = calendarItems().filter(x => !ui.mineOnly || isAdmin() || x.mine);
   if (ui.jobsMode === 'list') {
     const items = ALL.filter(x => x.date >= today());
-    return pendingUsersCard() + sheetStatusLine() + seg + (items.length ? items.map(x => x.html()).join('') : emptyBox('📅', 'Chưa có lịch sắp tới', isAdmin() ? 'Ghi lịch vào trang tính hoặc bấm + để lên lịch job' : 'Lịch sẽ hiện ở đây khi chủ cửa hàng ghi lịch')) + (isAdmin() ? fab('newJob') : '');
+    return pendingUsersCard() + sheetStatusLine() + seg + mineBtn + (items.length ? items.map(x => x.html()).join('') : emptyBox('📅', 'Chưa có lịch sắp tới', isAdmin() ? 'Ghi lịch vào trang tính hoặc bấm + để lên lịch job' : 'Lịch sẽ hiện ở đây khi chủ cửa hàng ghi lịch')) + (isAdmin() ? fab('newJob') : '');
   }
   const [y, m] = ui.calMonth.split('-').map(Number);
   const first = new Date(y, m - 1, 1);
@@ -420,13 +482,16 @@ VIEWS.jobs = () => {
   for (let i = 0; i < 42; i++) {
     const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
     const k = ymd(d); const c = byDay[k] || { s: 0, j: 0, b: 0 };
-    const dots = '<span class="dot s"></span>'.repeat(Math.min(c.s, 4)) + '<span class="dot"></span>'.repeat(Math.min(c.j, 4)) + '<span class="dot b"></span>'.repeat(Math.min(c.b, 3));
-    cells += `<div class="cal-day ${d.getMonth() !== m - 1 ? 'other' : ''} ${k === today() ? 'today' : ''} ${k === ui.selDay ? 'sel' : ''}" data-act="selDay" data-d="${k}">${d.getDate()}<div class="cal-dots">${dots}</div></div>`;
+    // Mỗi job = 1 chấm (7 job trong ngày → 7 chấm). Quá 12 job thì hiện số.
+    const total = c.s + c.j + c.b;
+    const dots = total > 12 ? `<span class="dot-num">${total} job</span>`
+      : '<span class="dot s"></span>'.repeat(c.s) + '<span class="dot"></span>'.repeat(c.j) + '<span class="dot b"></span>'.repeat(c.b);
+    cells += `<div class="cal-day ${d.getMonth() !== m - 1 ? 'other' : ''} ${k === today() ? 'today' : ''} ${k === ui.selDay ? 'sel' : ''}" data-act="selDay" data-d="${k}" title="${total ? total + ' job' : ''}">${d.getDate()}<div class="cal-dots ${total > 6 ? 'many' : ''}">${dots}</div></div>`;
     if (i >= 34 && d.getMonth() !== m - 1 && (i + 1) % 7 === 0) break;
   }
   const dayItems = ALL.filter(x => x.date === ui.selDay);
   const monthName = first.toLocaleDateString('vi-VN', { month: 'long', year: 'numeric' });
-  return pendingUsersCard() + sheetStatusLine() + seg + `<div class="card">
+  return pendingUsersCard() + sheetStatusLine() + seg + mineBtn + `<div class="card">
       <div class="cal-head">
         <button class="btn sm ghost" data-act="calNav" data-v="-1">‹</button>
         <h2>${esc(monthName)}</h2>
@@ -435,7 +500,7 @@ VIEWS.jobs = () => {
       <div class="cal-grid">${['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'].map(x => `<div class="cal-dow">${x}</div>`).join('')}${cells}</div>
       <div class="legend" style="flex-wrap:wrap">${sheetUrl() ? '<span><span class="dot s"></span>Lịch trang tính</span>' : ''}<span><span class="dot"></span>Job trong app</span><span><span class="dot b"></span>Lịch thuê chưa có job</span></div>
     </div>
-    <div class="section-title"><h2>${fmtDate(ui.selDay)}</h2>${isAdmin() ? '<button class="btn sm" data-act="newJob">+ Job</button>' : ''}</div>
+    <div class="section-title"><h2>${fmtDate(ui.selDay)}${dayItems.length ? ` <span class="chip">${dayItems.length} job</span>` : ''}</h2>${isAdmin() ? '<button class="btn sm" data-act="newJob">+ Job</button>' : ''}</div>
     ${dayItems.map(x => x.html()).join('')}
     ${!dayItems.length ? emptyBox('☕', 'Ngày trống lịch', '') : ''}
     ${isAdmin() ? fab('newJob') : ''}`;
@@ -460,7 +525,7 @@ function staffChecks(selected = [], date = '', exceptJobId = '') {
 function jobForm(id, preset = {}) {
   const j = id ? { ...db.jobs.find(x => x.id === id) } : {
     date: ui.selDay || today(), customer: '', location: '', departTime: '', travelHours: db.settings.defaultTravel,
-    shootStart: '', packageHours: 2, shootEnd: '', staffIds: [], note: '', bookingId: '', overtime: 0, backdrops: [], ...preset,
+    shootStart: '', packageHours: 2, shootEnd: '', staffIds: [], note: '', bookingId: '', overtime: 0, backdrops: [], meetTime: '', customerPhone: '', ...preset,
   };
   const bks = db.bookings.filter(b => b.status !== 'cancel' && (b.date >= today() || b.id === j.bookingId)).sort(byDate);
   const html = `<form class="form" id="f">
@@ -469,6 +534,10 @@ function jobForm(id, preset = {}) {
     <div class="two">
       <div><label>Ngày *</label><input type="date" name="date" required value="${esc(j.date)}"></div>
       <div><label>Khách / tên job</label><input name="customer" value="${esc(j.customer)}" placeholder="VD: Cưới Hoài Phương"></div>
+    </div>
+    <div class="two">
+      <div><label>🕒 Giờ NV có mặt xuất phát</label><input type="time" name="meetTime" value="${esc(j.meetTime || '')}"></div>
+      <div><label>📞 SĐT khách</label><input type="tel" name="customerPhone" inputmode="tel" value="${esc(j.customerPhone || '')}" placeholder="09xx xxx xxx"></div>
     </div>
     <label>Địa điểm * (địa chỉ hoặc link Google Maps)</label><input name="location" required value="${esc(j.location)}" placeholder="VD: Sảnh Giao tế T2, Vinh">
     <div id="mapBox"></div>
@@ -483,7 +552,7 @@ function jobForm(id, preset = {}) {
     </div>
     <label>➕ Phát sinh giờ chụp</label>${overtimeSelect('overtime', j.overtime)}
     <label>🎨 Backdrop mang theo</label>${backdropChecks('backdrops', j.backdrops || [])}
-    <label>Nhân viên đi làm</label><div id="staffBox">${staffChecks(j.staffIds, j.date, id)}</div>
+    <div class="row between"><label>👥 Nhân viên đi làm (tối đa ${MAX_STAFF})</label><span class="chip" id="staffCount"></span></div><div id="staffBox">${staffChecks(j.staffIds, j.date, id)}</div>
     <label>Ghi chú (đồ mang theo, liên hệ...)</label><textarea name="note">${esc(j.note)}</textarea>
     <div class="calc" id="calc"></div>
     <div class="form-actions">
@@ -493,7 +562,7 @@ function jobForm(id, preset = {}) {
   </form>`;
   openSheet(id ? 'Sửa job' : 'Lên lịch job mới', html, body => {
     const f = $('#f', body);
-    bindSeg(body); bindMapPreview(f.location, $('#mapBox', body));
+    bindSeg(body); bindMapPreview(f.location, $('#mapBox', body)); bindStaffLimit(body);
     const calc = () => {
       const o = formData(f); const n = o._all('staffIds').length;
       const work = (hoursBetween(o.shootStart, o.shootEnd) || num(o.packageHours)) + num(o.overtime);
@@ -520,8 +589,8 @@ function jobForm(id, preset = {}) {
       const data = {
         date: o.date, customer: o.customer.trim(), location: o.location.trim(), departTime: o.departTime,
         travelHours: num(o.travelHours), shootStart: o.shootStart, packageHours: num(o.packageHours),
-        shootEnd: o.shootEnd || addHours(o.shootStart, o.packageHours), staffIds: o._all('staffIds'), note: o.note.trim(), bookingId: o.bookingId,
-        overtime: num(o.overtime), backdrops: o._all('backdrops'),
+        shootEnd: o.shootEnd || addHours(o.shootStart, o.packageHours), staffIds: o._all('staffIds').slice(0, MAX_STAFF), note: o.note.trim(), bookingId: o.bookingId,
+        overtime: num(o.overtime), backdrops: o._all('backdrops'), meetTime: o.meetTime, customerPhone: o.customerPhone.trim(),
       };
       if (id) Object.assign(db.jobs.find(x => x.id === id), data);
       else db.jobs.push({ id: uid(), createdAt: Date.now(), ...data });
@@ -534,7 +603,7 @@ function jobText(j) {
   const staff = (j.staffIds || []).map(id => { const s = staffById(id); return s ? `${s.name}${s.phone ? ' – ' + s.phone : ''}` : ''; }).filter(Boolean);
   return `📸 JOB ${db.settings.bizName.toUpperCase()}
 🗓 ${fmtDate(j.date)}
-👰 ${j.customer || ''}
+👰 ${j.customer || ''}${j.customerPhone ? `\n📞 SĐT khách: ${j.customerPhone}` : ''}${j.meetTime ? `\n🕒 CÓ MẶT XUẤT PHÁT: ${j.meetTime}` : ''}
 📍 ${j.location || ''}
 🚗 Xuất phát: ${j.departTime || '--:--'} (di chuyển + setup ${fmtH(j.travelHours)})
 ⏰ Giờ chụp: ${j.shootStart || '--:--'} – ${j.shootEnd || '--:--'} (gói ${fmtH(j.packageHours)})${num(j.overtime) ? ` + phát sinh ${otLabel(j.overtime)}` : ''}${(j.backdrops || []).length ? `\n🎨 Backdrop: ${j.backdrops.map(k => bdByKey(k)?.n).filter(Boolean).join(', ')}` : ''}
@@ -702,7 +771,7 @@ function staffSelect(name, sel, allLabel) {
 VIEWS.timesheet = () => {
   const list = tsFiltered(ui.tsFrom, ui.tsTo, ui.tsStaff).sort((a, b) => b.date.localeCompare(a.date) || (b.workStart || '').localeCompare(a.workStart || ''));
   const tH = list.reduce((s, t) => s + num(t.travelHours), 0), wH = list.reduce((s, t) => s + num(t.workHours), 0);
-  const pending = db.jobs.filter(j => inRange(j.date, ui.tsFrom, ui.tsTo) && j.date <= today() && !jobHasTs(j) && (j.staffIds || []).length
+  const pending = db.jobs.filter(j => !j.sheetKey && inRange(j.date, ui.tsFrom, ui.tsTo) && j.date <= today() && !jobHasTs(j) && (j.staffIds || []).length
     && (isAdmin() || j.staffIds.includes(session.staffId)));
   // Lịch trang tính đã chạy trong 45 ngày gần đây mà chưa chấm công (không phụ thuộc bộ lọc tháng)
   const from45 = ymd(new Date(Date.now() - 45 * 864e5));
@@ -1104,7 +1173,7 @@ function accessCard() {
     </div>`).join('') || '<div class="small muted">Chưa có ai đăng ký.</div>'}
   </div>`;
 }
-const APP_VERSION = '1.6.0';
+const APP_VERSION = '1.7.0';
 /* ============ Hướng dẫn sử dụng (cho nhân viên) ============ */
 function helpHtml() {
   const S = db.settings, setup = fmtH(S.setupHours ?? 1);
@@ -1118,7 +1187,9 @@ function helpHtml() {
   <div class="card"><h3>📅 2. Xem lịch</h3><ol>
     <li>Vào tab <b>📅 Lịch job</b>. Chọn <b>Lịch tháng</b> (bấm vào ngày để xem) hoặc <b>Danh sách sắp tới</b>.</li>
     <li>Chấm màu trên lịch: <span class="dot s" style="display:inline-block"></span> lịch từ trang tính · <span class="dot" style="display:inline-block"></span> job trong app · <span class="dot b" style="display:inline-block"></span> lịch thuê chưa xếp NV.</li>
-    <li>Mỗi lịch có: ngày, <b>giờ chụp</b>, gói, <b>➕ phát sinh</b> (nếu có), <b>🎨 backdrop cần mang</b>, nhân viên đi cùng (bấm số điện thoại để gọi).</li>
+    <li>Mỗi chấm trên lịch tháng = <b>1 job</b> (ngày có 7 job → 7 chấm). Bấm vào ngày để xem chi tiết.</li>
+    <li>Mỗi lịch có: <b>🕒 giờ có mặt để xuất phát</b> (quản lý điền), <b>📞 SĐT khách</b>, <b>giờ chụp</b>, gói, <b>➕ phát sinh</b>, <b>🎨 backdrop cần mang</b>, và <b>2–3 nhân viên</b> đi cùng (bấm số điện thoại để gọi).</li>
+    <li>Lịch có viền xanh + chữ <b>"Lịch của bạn"</b> là job bạn được xếp. Bấm <b>👤 Chỉ lịch của tôi</b> để chỉ xem job của mình.</li>
     <li>📍 Bấm <b>tên địa điểm</b> để mở Google Maps, bấm <b>🧭 Chỉ đường</b> để dẫn đường từ chỗ bạn đến địa điểm.</li>
     <li>Lịch tự cập nhật từ trang tính khi mở app và mỗi 3 phút. Muốn cập nhật ngay: bấm <b>↻ Làm mới</b>.</li>
     <li>Bấm <b>↗ Gửi nhóm</b> để gửi lịch qua Zalo.</li>
@@ -1441,6 +1512,12 @@ const ACTIONS = {
   shareJob: d => shareText(jobText(db.jobs.find(j => j.id === d.id))),
   tsFromJob: d => tsFromJob(d.id),
   tsFromSheet: d => tsFromSheet(d.id),
+  assignSheet: d => assignForm(d.id),
+  mineOnly: () => { ui.mineOnly = !ui.mineOnly; rerender(); },
+  unassignSheet: d => {
+    if (!confirm('Bỏ xếp nhân viên, giờ có mặt và SĐT khách của lịch này?')) return;
+    db.jobs = db.jobs.filter(j => j.id !== d.id); save(); closeSheet(); rerender(); toast('Đã bỏ xếp');
+  },
   tsShowAll: () => { ui.tsShowAll = true; rerender(); },
   forceUpdate: async () => {
     toast('Đang tải bản mới nhất…');

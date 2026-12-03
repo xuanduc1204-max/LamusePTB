@@ -133,6 +133,12 @@ h1, h2, h3 { font-weight: 700; margin: 0; }
 .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--brown-3); }
 .dot.b { background: #d39b3a; }
 .dot.s { background: var(--ok); }
+.cal-dots.many { gap: 1.5px; max-width: 96%; }
+.cal-dots.many .dot { width: 5px; height: 5px; }
+.dot-num { font-size: 9px; font-weight: 700; color: var(--brown); line-height: 1.1; }
+.cal-day.sel .dot-num { color: var(--cream); }
+.meet-line { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 4px 0; padding: 6px 8px; border-radius: 8px; background: #fff4e0; border: 1px solid #ffd89a; font-size: 13px; }
+.staff-tag { display: inline-block; padding: 1px 8px; margin: 1px 2px 1px 0; border-radius: 999px; background: var(--cream-2); border: 1px solid var(--line); font-size: 12.5px; }
 .cal-day.sel .dot { background: var(--cream); }
 .legend { display: flex; gap: 12px; font-size: 12px; color: var(--muted); margin: 6px 2px; }
 .legend .dot { display: inline-block; margin-right: 4px; }
