@@ -8,8 +8,10 @@ const L = window.LPTB;
 const FB_VERSION = '10.12.2';
 // schedule = lịch thuê rút gọn (không giá/cọc/SĐT) để nhân viên xem lịch sắp tới
 // checks = checkin/checkout kiểm kê đồ (ảnh nằm riêng ở 'photos', chỉ tải khi mở)
-const COLS = ['packages', 'staff', 'bookings', 'schedule', 'jobs', 'timesheets', 'adjustments', 'payments', 'checks', 'booth'];
+const COLS = ['packages', 'staff', 'bookings', 'schedule', 'jobs', 'timesheets', 'adjustments', 'payments', 'checks', 'booth',
+  'hq_cfg', 'hq_rev', 'hq_items', 'hq_buy'];
 const ADMIN_COLS = ['bookings', 'booth']; // nhân viên không tải (luật Firestore cũng chặn)
+const HQ_COLS = ['hq_cfg', 'hq_rev', 'hq_items', 'hq_buy']; // 🏢 tổng bộ: chỉ chủ + người được cấp quyền canHQ
 const OWN_COLS = ['timesheets', 'adjustments', 'payments']; // nhân viên chỉ thấy phần của mình
 
 const cloud = window.LPTB_cloud = { users: [], online: navigator.onLine, save() { }, setUser() { }, signOut() { } };
@@ -112,6 +114,15 @@ async function main() {
     add: p => F.setDoc(F.doc(fs, 'photos', p.id), p),
     del: id => F.deleteDoc(F.doc(fs, 'photos', id)),
   };
+  // Ảnh xác nhận thanh toán (tổng bộ) – tải theo bản ghi khi mở
+  cloud.hqProofs = {
+    list: async recId => {
+      const s = await F.getDocs(F.query(F.collection(fs, 'hq_proof'), F.where('recId', '==', recId)));
+      return s.docs.map(d => ({ ...d.data(), id: d.id })).sort((a, b) => (a.at || 0) - (b.at || 0));
+    },
+    add: p => F.setDoc(F.doc(fs, 'hq_proof', p.id), p),
+    del: id => F.deleteDoc(F.doc(fs, 'hq_proof', id)),
+  };
   cloud.setUser = (uid, patch) => F.updateDoc(F.doc(fs, 'users', uid), patch).catch(e => { L.toast(errMsg(e)); throw e; });
   cloud.signOut = async () => { unsubs.forEach(u => u()); unsubs = []; await A.signOut(auth); location.hash = ''; location.reload(); };
 
@@ -143,7 +154,7 @@ async function main() {
     let firstKey = null;
     unsubs.push(F.onSnapshot(ref, s => {
       const u = s.data(); if (!u) return;
-      const key = `${u.status}|${u.role}|${u.staffId || ''}|${!!u.canViewPay}`;
+      const key = `${u.status}|${u.role}|${u.staffId || ''}|${!!u.canViewPay}|${!!u.canHQ}`;
       if (firstKey === null) { firstKey = key; enter(user, u, isOwner); }
       else if (key !== firstKey) location.reload();
     }, e => console.error(e)));
@@ -161,7 +172,7 @@ async function main() {
         '<button class="btn ghost block" id="outBtn">Đăng xuất</button>');
       return bindOut();
     }
-    Object.assign(L.session, { uid: user.uid, email: user.email, name: u.name || user.displayName || '', role: u.role === 'admin' ? 'admin' : 'staff', staffId: u.staffId || '', owner: isOwner, canViewPay: !!u.canViewPay });
+    Object.assign(L.session, { uid: user.uid, email: user.email, name: u.name || user.displayName || '', role: u.role === 'admin' ? 'admin' : 'staff', staffId: u.staffId || '', owner: isOwner, canViewPay: !!u.canViewPay, canHQ: !!u.canHQ });
     isAdminUser = L.session.role === 'admin';
     subscribe(u);
   }
@@ -186,6 +197,7 @@ async function main() {
     subscribed = [];
     for (const col of COLS) {
       if (!admin && ADMIN_COLS.includes(col)) { L.db[col] = []; continue; }
+      if (HQ_COLS.includes(col) && !(L.session.owner || (admin && L.session.canHQ))) { L.db[col] = []; continue; }
       let q;
       if (!admin && OWN_COLS.includes(col)) {
         // Thưởng/tạm ứng/lịch sử trả lương chỉ tải khi được bật quyền "Xem lương"

@@ -9,8 +9,10 @@ const STORE_KEY = 'lamuseptb.v1';
 const CLOUD = !!(window.LAMUSE_FIREBASE && window.LAMUSE_FIREBASE.apiKey);
 // Phiên đăng nhập (chế độ offline: luôn là chủ/quản lý)
 // Chế độ trực tuyến: chưa đăng nhập thì coi như nhân viên (không thấy số tiền) cho tới khi cloud.js xác nhận quyền
-const session = { role: CLOUD ? 'staff' : 'admin', staffId: '', email: '', name: '', uid: '', owner: !CLOUD, canViewPay: false };
+const session = { role: CLOUD ? 'staff' : 'admin', staffId: '', email: '', name: '', uid: '', owner: !CLOUD, canViewPay: false, canHQ: false };
 const isAdmin = () => session.role === 'admin';
+// 🏢 Quản lý tổng bộ: chỉ chủ cửa hàng + quản lý được chủ cấp quyền "canHQ"
+const isHQ = () => !!session.owner || (isAdmin() && !!session.canHQ);
 // Xem lương / số tiền: chủ, quản lý, hoặc nhân viên được chủ bật quyền "Xem lương"
 const canPay = () => isAdmin() || !!session.canViewPay;
 const $ = (s, el = document) => el.querySelector(s);
@@ -143,10 +145,11 @@ function defaults() {
     packages: DEFAULT_PACKAGES.map(p => ({ id: uid(), ...p })),
     staff: DEFAULT_STAFF.map(n => ({ id: uid(), name: n, phone: '', note: '', active: true })),
     bookings: [], jobs: [], timesheets: [], adjustments: [], payments: [], schedule: [], checks: [], photos: [], booth: [],
+    hq_cfg: [], hq_rev: [], hq_items: [], hq_buy: [],
   };
 }
 function emptyDb() {
-  return { version: 1, settings: { ...defaults().settings }, packages: [], staff: [], bookings: [], jobs: [], timesheets: [], adjustments: [], payments: [], schedule: [], checks: [], photos: [], booth: [] };
+  return { version: 1, settings: { ...defaults().settings }, packages: [], staff: [], bookings: [], jobs: [], timesheets: [], adjustments: [], payments: [], schedule: [], checks: [], photos: [], booth: [], hq_cfg: [], hq_rev: [], hq_items: [], hq_buy: [] };
 }
 /* ---- Máy chạy job & danh mục kiểm kê checkin/checkout ---- */
 const MACHINES = ['La', 'Mu', 'Se'];
@@ -233,6 +236,7 @@ function route() {
   let tab = (location.hash || '#jobs').slice(1).split('?')[0];
   if (!isAdmin() && tab === 'bookings') tab = 'jobs';
   if (!canPay() && tab === 'payroll') tab = 'jobs';
+  if (!isHQ() && tab === 'hq') tab = 'jobs';
   if (!VIEWS[tab]) tab = 'jobs';
   const fn = VIEWS[tab];
   $$('.tabbar a').forEach(a => a.classList.toggle('active', a.dataset.tab === tab));
@@ -1353,12 +1357,12 @@ function accessCard() {
     <div class="small muted mb">Ai muốn dùng app phải đăng ký tài khoản, sau đó bạn duyệt ở đây. Người chưa duyệt không xem được dữ liệu.</div>
     ${us.map(u => `<div class="row between" style="padding:8px 0;border-bottom:1px solid var(--line)">
       <div class="grow"><b>${esc(u.name || '(chưa đặt tên)')}</b> <span class="chip ${USER_STATUS[u.status]?.c}">${USER_STATUS[u.status]?.t || u.status}</span><br>
-        <span class="tiny muted">${esc(u.email)} · ${esc(ROLE_NAMES[u.role] || '')}${u.staffId ? ' · ' + esc(staffName(u.staffId)) : ''}${u.role === 'staff' && u.status === 'approved' ? (u.canViewPay ? ' · 💰 được xem lương' : ' · 🔒 khoá lương') : ''}</span></div>
+        <span class="tiny muted">${esc(u.email)} · ${esc(ROLE_NAMES[u.role] || '')}${u.staffId ? ' · ' + esc(staffName(u.staffId)) : ''}${u.role === 'staff' && u.status === 'approved' ? (u.canViewPay ? ' · 💰 được xem lương' : ' · 🔒 khoá lương') : ''}${u.canHQ ? ' · 🏢 tổng bộ' : ''}</span></div>
       ${u.id === session.uid ? '<span class="tiny muted">Bạn</span>' : `<button class="btn sm ${u.status === 'pending' ? '' : 'light'}" data-act="editUser" data-id="${u.id}">${u.status === 'pending' ? 'Duyệt' : 'Sửa'}</button>`}
     </div>`).join('') || '<div class="small muted">Chưa có ai đăng ký.</div>'}
   </div>`;
 }
-const APP_VERSION = '1.9.1';
+const APP_VERSION = '2.0.0';
 /* ============ Hướng dẫn sử dụng (cho nhân viên) ============ */
 function helpHtml() {
   const S = db.settings, setup = fmtH(S.setupHours ?? 1);
@@ -1460,19 +1464,29 @@ function userForm(uid) {
       <div class="checks" style="grid-template-columns:1fr"><label><input type="checkbox" name="canViewPay" ${u.canViewPay ? 'checked' : ''}> 💰 Cho phép xem lương của chính mình</label></div>
       <div class="hint">Mặc định KHOÁ: nhân viên không thấy tab Lương và không thấy số tiền nào, chỉ chấm giờ. Không bao giờ xem được lương người khác.</div>
     </div>
+    ${session.owner ? `<div id="hqBox">
+      <label>🏢 Quản lý tổng bộ</label>
+      <div class="checks" style="grid-template-columns:1fr"><label><input type="checkbox" name="canHQ" ${u.canHQ ? 'checked' : ''}> Cho xem doanh thu thực, công nợ, chi phí, lợi nhuận & Trợ lý AI</label></div>
+      <div class="hint">Chỉ chủ cửa hàng cấp được quyền này. Nên cấp cho tối đa 1 người tin cậy.${(window.LPTB_cloud?.users || []).filter(x => x.canHQ && x.id !== uid).length ? ' ⚠️ Đang có người khác giữ quyền này.' : ''}</div>
+    </div>` : ''}
     <div class="form-actions">
       ${u.status !== 'blocked' ? `<button type="button" class="btn danger" data-act="blockUser" data-id="${uid}">${u.status === 'pending' ? 'Từ chối' : 'Khoá'}</button>` : ''}
       <button class="btn" type="submit">${u.status === 'approved' ? 'Lưu' : 'Duyệt cho vào app'}</button>
     </div></form>`, body => {
     const f = $('#f', body);
-    const togglePay = () => { $('#payBox', body).style.display = f.role.value === 'staff' ? '' : 'none'; };
+    const togglePay = () => {
+      $('#payBox', body).style.display = f.role.value === 'staff' ? '' : 'none';
+      if ($('#hqBox', body)) $('#hqBox', body).style.display = f.role.value === 'admin' ? '' : 'none';
+    };
     f.role.addEventListener('change', togglePay); togglePay();
     f.onsubmit = async e => {
       e.preventDefault(); const o = formData(f);
       let staffId = o.staffId;
       if (staffId === '__new') { const s = { id: uid_(), name: u.name || u.email.split('@')[0], phone: u.phone || '', note: '', active: true }; db.staff.push(s); save(); staffId = s.id; }
       if (o.role === 'staff' && !staffId && !confirm('Chưa gắn hồ sơ nhân viên – người này sẽ không chấm công được. Vẫn duyệt?')) return;
-      await window.LPTB_cloud.setUser(uid, { status: 'approved', role: o.role, staffId, canViewPay: o.role === 'staff' && !!o.canViewPay });
+      const patch = { status: 'approved', role: o.role, staffId, canViewPay: o.role === 'staff' && !!o.canViewPay };
+      if (session.owner) patch.canHQ = o.role === 'admin' && !!o.canHQ;
+      await window.LPTB_cloud.setUser(uid, patch);
       closeSheet(); toast('Đã duyệt ' + (u.name || u.email));
     };
   });
@@ -1821,6 +1835,7 @@ window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); instal
 function applyRoleUI() {
   $('.tabbar a[data-tab=bookings]').style.display = isAdmin() ? '' : 'none';
   $('.tabbar a[data-tab=payroll]').style.display = canPay() ? '' : 'none';
+  if ($('.tabbar a[data-tab=hq]')) $('.tabbar a[data-tab=hq]').style.display = isHQ() ? '' : 'none';
   $('.tabbar').style.gridTemplateColumns = `repeat(${$$('.tabbar a').filter(a => a.style.display !== 'none').length}, 1fr)`;
   document.body.classList.remove('gate');
 }
