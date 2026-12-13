@@ -1,5 +1,5 @@
 ﻿// Service worker: cho phÃ©p app má»Ÿ Ä‘Æ°á»£c khi máº¥t máº¡ng. Äá»•i VERSION má»—i khi cáº­p nháº­t code.
-const VERSION = 'lamuseptb-v1.9.0';
+const VERSION = 'lamuseptb-v1.9.1';
 const ASSETS = ['./', './index.html', './styles.css', './app.js', './cloud.js', './firebase-config.js', './manifest.webmanifest',
   './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 

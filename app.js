@@ -1,4 +1,4 @@
-/* LamusePTB – app quản lý job Photobooth (PWA, chạy offline, không cần cài app khác)
+﻿/* LamusePTB – app quản lý job Photobooth (PWA, chạy offline, không cần cài app khác)
  * Mã nguồn mở – MIT License
  */
 'use strict';
@@ -142,11 +142,11 @@ function defaults() {
     settings: { bizName: 'Lamuse Photobooth', phone: '', address: '', travelRate: 25000, workRate: 50000, defaultTravel: 1, setupHours: 1, backdropPrice: 500000 },
     packages: DEFAULT_PACKAGES.map(p => ({ id: uid(), ...p })),
     staff: DEFAULT_STAFF.map(n => ({ id: uid(), name: n, phone: '', note: '', active: true })),
-    bookings: [], jobs: [], timesheets: [], adjustments: [], payments: [], schedule: [], checks: [], photos: [],
+    bookings: [], jobs: [], timesheets: [], adjustments: [], payments: [], schedule: [], checks: [], photos: [], booth: [],
   };
 }
 function emptyDb() {
-  return { version: 1, settings: { ...defaults().settings }, packages: [], staff: [], bookings: [], jobs: [], timesheets: [], adjustments: [], payments: [], schedule: [], checks: [], photos: [] };
+  return { version: 1, settings: { ...defaults().settings }, packages: [], staff: [], bookings: [], jobs: [], timesheets: [], adjustments: [], payments: [], schedule: [], checks: [], photos: [], booth: [] };
 }
 /* ---- Máy chạy job & danh mục kiểm kê checkin/checkout ---- */
 const MACHINES = ['La', 'Mu', 'Se'];
@@ -178,7 +178,11 @@ function load() {
 let db = load();
 function save() {
   if (CLOUD) {
-    if (isAdmin()) db.schedule = buildSchedule();
+    if (isAdmin()) {
+      db.schedule = buildSchedule();
+      // v1.9.0 từng lưu link gallery ngay trong job (nhân viên đọc được) → chuyển sang "booth" chỉ quản lý
+      db.jobs.forEach(j => { if ('boothId' in j) { if (j.boothId && !boothOf(j.sheetKey || j.id)) setBooth(j.sheetKey || j.id, j.boothId); delete j.boothId; } });
+    }
     window.LPTB_cloud?.save(db); return;
   }
   try { localStorage.setItem(STORE_KEY, JSON.stringify(db)); }
@@ -258,7 +262,7 @@ function jobCard(j) {
         ${(j.backdrops || []).length ? `<div class="small">🎨 Backdrop: ${bdChips(j.backdrops)}</div>` : ''}
         <div class="small">🚗 Xuất phát: <b>${esc(j.departTime || '--:--')}</b> · Di chuyển + setup ${fmtH(j.travelHours)}</div>
         ${machineLine(j.machines)}
-        ${boothLine(j.boothId, j.customer)}
+        ${boothLine(boothOf(j.id), j.customer)}
         <div class="small">👥 ${(j.staffIds || []).length ? staffWithPhone(j.staffIds) : '<span class="chip warn">Chưa xếp NV</span>'}</div>
         ${bk ? `<div class="small muted">🧾 ${esc(bk.packageName || '')} · ${esc(bk.eventType || '')}</div>` : ''}
         ${j.note ? `<div class="small muted">📝 ${esc(j.note)}</div>` : ''}
@@ -382,7 +386,7 @@ function sheetCard(e) {
         <div class="small">📸 Chụp: <b>${esc(e.shootTime || '--:--')} – ${esc(e.shootEnd || '--:--')}</b>${e.hours ? ' · Gói ' + fmtH(e.hours) : ''}${e.overtime ? ` · <span class="chip warn">+ PS ${otLabel(e.overtime)}</span>` : ''}</div>
         ${e.backdrops.length ? `<div class="small">🎨 Backdrop: ${bdChips(e.backdrops)}</div>` : ''}
         ${machineLine(a?.machines)}
-        ${boothLine(a?.boothId, `${e.eventType ? e.eventType + ' ' : ''}${e.customer}`)}
+        ${boothLine(boothOf(e.id), `${e.eventType ? e.eventType + ' ' : ''}${e.customer}`)}
         <div class="small">👥 ${staffLine}</div>
         ${a?.note ? `<div class="small muted">📝 ${esc(a.note)}</div>` : ''}
         ${checkStatusLine(e.id, canTs)}
@@ -404,7 +408,7 @@ function sheetText(e) {
 📍 ${e.location}
 ⏰ Giờ chụp: ${e.shootTime || '--:--'} – ${e.shootEnd || '--:--'}${e.hours ? ` (gói ${fmtH(e.hours)})` : ''}${e.overtime ? ` + phát sinh ${otLabel(e.overtime)}` : ''}${e.backdrops.length ? `\n🎨 Backdrop: ${e.backdrops.map(k => bdByKey(k).n).join(', ')}` : ''}
 🧭 Chỉ đường: ${e.location ? mapsDirUrl(e.location) : ''}${(a?.machines || []).length ? `\n🖨 Máy: ${a.machines.join(', ')}` : ''}
-👥 Nhân viên: ${(staff.length ? staff : e.staffNames).join(', ') || '(chưa xếp)'}${a?.boothId ? `\n📸 Gallery ảnh: ${boothUrl(a.boothId)}` : ''}${a?.note ? `\n📝 ${a.note}` : ''}`;
+👥 Nhân viên: ${(staff.length ? staff : e.staffNames).join(', ') || '(chưa xếp)'}${boothOf(e.id) ? `\n📸 Gallery ảnh: ${boothUrl(boothOf(e.id))}` : ''}${a?.note ? `\n📝 ${a.note}` : ''}`;
 }
 // Giới hạn tối đa 3 NV khi tick chọn
 function bindStaffLimit(body) {
@@ -436,6 +440,15 @@ function boothIdFrom(v) {
   return m ? m[1] : null; // null = nhập sai định dạng
 }
 const boothUrl = id => id ? BOOTH_EVENT + id : '';
+// Link gallery lưu riêng ở bộ sưu tập "booth" – CHỈ quản lý đọc/ghi (nhân viên không tải về, luật Firestore chặn)
+const boothOf = key => isAdmin() && key ? ((db.booth || []).find(b => b.jobKey === key)?.eventId || '') : '';
+function setBooth(key, eventId) {
+  db.booth = db.booth || [];
+  const i = db.booth.findIndex(b => b.jobKey === key);
+  if (!eventId) { if (i >= 0) db.booth.splice(i, 1); }
+  else if (i >= 0) db.booth[i].eventId = eventId;
+  else db.booth.push({ id: uid(), jobKey: key, eventId });
+}
 const boothField = id => `<label>📸 Gallery ảnh BoothCMS (dán link hoặc số sự kiện)</label>
   <input name="boothEvent" inputmode="url" value="${esc(boothUrl(id))}" placeholder="https://photoeventvn.com/#/event/4994">
   <div class="hint">BoothCMS → Quản lý sự kiện → <b>Tạo QR Code</b> → Copy "Link Gallery" rồi dán vào đây.</div>`;
@@ -583,7 +596,7 @@ function assignForm(entryId) {
     ${staffChecks(sel, e.date, a.id || '')}
     ${e.staffNames.length ? `<div class="hint">Trang tính đang ghi: ${esc(e.staffNames.join(' + '))}</div>` : ''}
     <label>🖨 Máy chạy job</label>${machineChecks(a.machines || [], e.date, a.id || '')}
-    ${boothField(a.boothId)}
+    ${boothField(boothOf(e.id))}
     <label>📝 Ghi chú cho nhân viên (đồ mang theo, liên hệ...)</label><textarea name="note">${esc(a.note || '')}</textarea>
     <div class="form-actions">
       ${a.id ? `<button type="button" class="btn danger" data-act="unassignSheet" data-id="${a.id}">Bỏ xếp</button>` : ''}
@@ -594,8 +607,8 @@ function assignForm(entryId) {
     f.onsubmit = ev => {
       ev.preventDefault(); const o = formData(f);
       const boothId = readBooth(f); if (boothId === null) return;
+      setBooth(e.id, boothId);
       const data = {
-        boothId,
         sheetKey: e.id, fromSheet: true, date: e.date, customer: `${e.eventType ? e.eventType + ' ' : ''}${e.customer}`, location: e.location,
         shootStart: e.shootTime, shootEnd: e.shootEnd, packageHours: e.hours, overtime: e.overtime, backdrops: e.backdrops,
         staffIds: o._all('staffIds').slice(0, MAX_STAFF), meetTime: o.meetTime, customerPhone: o.customerPhone.trim(), note: o.note.trim(),
@@ -720,7 +733,7 @@ function jobForm(id, preset = {}) {
     <label>➕ Phát sinh giờ chụp</label>${overtimeSelect('overtime', j.overtime)}
     <label>🎨 Backdrop mang theo</label>${backdropChecks('backdrops', j.backdrops || [])}
     <label>🖨 Máy chạy job</label>${machineChecks(j.machines || [], j.date, id || '')}
-    ${boothField(j.boothId)}
+    ${boothField(boothOf(id))}
     <div class="row between"><label>👥 Nhân viên đi làm (tối đa ${MAX_STAFF})</label><span class="chip" id="staffCount"></span></div><div id="staffBox">${staffChecks(j.staffIds, j.date, id)}</div>
     <label>Ghi chú (đồ mang theo, liên hệ...)</label><textarea name="note">${esc(j.note)}</textarea>
     <div class="calc" id="calc"></div>
@@ -757,14 +770,15 @@ function jobForm(id, preset = {}) {
       const o = formData(f);
       const boothId = readBooth(f); if (boothId === null) return;
       const data = {
-        boothId,
         date: o.date, customer: o.customer.trim(), location: o.location.trim(), departTime: o.departTime,
         travelHours: num(o.travelHours), shootStart: o.shootStart, packageHours: num(o.packageHours),
         shootEnd: o.shootEnd || addHours(o.shootStart, o.packageHours), staffIds: o._all('staffIds').slice(0, MAX_STAFF), note: o.note.trim(), bookingId: o.bookingId,
         overtime: num(o.overtime), backdrops: o._all('backdrops'), meetTime: o.meetTime, customerPhone: o.customerPhone.trim(), machines: o._all('machines'),
       };
+      const jobId = id || uid();
       if (id) Object.assign(db.jobs.find(x => x.id === id), data);
-      else db.jobs.push({ id: uid(), createdAt: Date.now(), ...data });
+      else db.jobs.push({ id: jobId, createdAt: Date.now(), ...data });
+      setBooth(jobId, boothId);
       if (data.bookingId) { const b = db.bookings.find(x => x.id === data.bookingId); if (b && b.status === 'hold') b.status = 'deposit'; }
       save(); closeSheet(); ui.selDay = data.date; ui.calMonth = data.date.slice(0, 7); rerender(); toast('Đã lưu job');
     };
@@ -780,7 +794,7 @@ function jobText(j) {
 ⏰ Giờ chụp: ${j.shootStart || '--:--'} – ${j.shootEnd || '--:--'} (gói ${fmtH(j.packageHours)})${num(j.overtime) ? ` + phát sinh ${otLabel(j.overtime)}` : ''}${(j.backdrops || []).length ? `\n🎨 Backdrop: ${j.backdrops.map(k => bdByKey(k)?.n).filter(Boolean).join(', ')}` : ''}
 🧭 Chỉ đường: ${j.location ? mapsDirUrl(j.location) : ''}${(j.machines || []).length ? `\n🖨 Máy: ${j.machines.join(', ')}` : ''}
 👥 Nhân viên:
-${staff.map(s => '  • ' + s).join('\n') || '  (chưa xếp)'}${j.boothId ? '\n📸 Gallery ảnh: ' + boothUrl(j.boothId) : ''}${j.note ? '\n📝 ' + j.note : ''}`;
+${staff.map(s => '  • ' + s).join('\n') || '  (chưa xếp)'}${boothOf(j.id) ? '\n📸 Gallery ảnh: ' + boothUrl(boothOf(j.id)) : ''}${j.note ? '\n📝 ' + j.note : ''}`;
 }
 
 /* ============ VIEW: Lịch thuê ============ */
@@ -1344,7 +1358,7 @@ function accessCard() {
     </div>`).join('') || '<div class="small muted">Chưa có ai đăng ký.</div>'}
   </div>`;
 }
-const APP_VERSION = '1.9.0';
+const APP_VERSION = '1.9.1';
 /* ============ Hướng dẫn sử dụng (cho nhân viên) ============ */
 function helpHtml() {
   const S = db.settings, setup = fmtH(S.setupHours ?? 1);
@@ -1394,8 +1408,8 @@ function helpHtml() {
     <div class="small mt muted">Ví dụ: đi 35 phút + về 40 phút + setup ${setup} → di chuyển & setup = ${fmtH(num(S.setupHours ?? 1) + 75 / 60)}; chụp 2 tiếng + khách phát sinh 30 phút → giờ làm = 2,5h.</div>
   </div>
 
-  <div class="card"><h3>📸 Ảnh sự kiện cho khách (BoothCMS)</h3>
-    <div class="small">Job nào đã gắn gallery sẽ có dòng <b>📸 Xem ảnh sự kiện</b>. Cuối tiệc, bấm <b>📤 Gửi khách</b> để gửi link xem & tải ảnh cho khách qua Zalo/Messenger.</div></div>
+  ${isAdmin() ? `<div class="card"><h3>📸 Ảnh sự kiện cho khách (BoothCMS) – chỉ quản lý</h3>
+    <div class="small">Dán link gallery khi <b>Xếp NV</b> / <b>Sửa job</b>. Job đã gắn sẽ có <b>📸 Xem ảnh sự kiện</b> và <b>📤 Gửi khách</b>. Nhân viên không thấy phần này.</div></div>` : ''}
 
   <div class="card"><h3>💰 5. Xem lương</h3>
     <div class="small">Tab <b>💰 Lương</b> chỉ hiện khi chủ cửa hàng mở quyền cho bạn. Bạn chỉ xem được phiếu lương của chính mình.</div></div>

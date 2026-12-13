@@ -33,6 +33,8 @@ service cloud.firestore {
 
     // Lịch thuê (khách hàng, doanh thu): chỉ quản lý
     match /bookings/{id} { allow read, write: if isAdmin(); }
+    // Link gallery BoothCMS của từng job – chỉ quản lý
+    match /booth/{id} { allow read, write: if isAdmin(); }
     // Checkin/checkout kiểm kê đồ: người đã duyệt xem; nhân viên ghi dưới tên mình; quản lý toàn quyền
     match /checks/{id} {
       allow read: if approved() || isAdmin();

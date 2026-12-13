@@ -8,7 +8,8 @@ const L = window.LPTB;
 const FB_VERSION = '10.12.2';
 // schedule = lịch thuê rút gọn (không giá/cọc/SĐT) để nhân viên xem lịch sắp tới
 // checks = checkin/checkout kiểm kê đồ (ảnh nằm riêng ở 'photos', chỉ tải khi mở)
-const COLS = ['packages', 'staff', 'bookings', 'schedule', 'jobs', 'timesheets', 'adjustments', 'payments', 'checks'];
+const COLS = ['packages', 'staff', 'bookings', 'schedule', 'jobs', 'timesheets', 'adjustments', 'payments', 'checks', 'booth'];
+const ADMIN_COLS = ['bookings', 'booth']; // nhân viên không tải (luật Firestore cũng chặn)
 const OWN_COLS = ['timesheets', 'adjustments', 'payments']; // nhân viên chỉ thấy phần của mình
 
 const cloud = window.LPTB_cloud = { users: [], online: navigator.onLine, save() { }, setUser() { }, signOut() { } };
@@ -184,7 +185,7 @@ async function main() {
     };
     subscribed = [];
     for (const col of COLS) {
-      if (!admin && col === 'bookings') continue;
+      if (!admin && ADMIN_COLS.includes(col)) { L.db[col] = []; continue; }
       let q;
       if (!admin && OWN_COLS.includes(col)) {
         // Thưởng/tạm ứng/lịch sử trả lương chỉ tải khi được bật quyền "Xem lương"
