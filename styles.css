@@ -275,3 +275,5 @@ body.gate .tabbar, body.gate #btnSettings, body.gate #btnHelp, body.gate .fab { 
   .sheet-backdrop { display: none; }
   body.printing-sheet .view { display: none; }
 }
+
+.booth-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.booth-line a{font-weight:600}

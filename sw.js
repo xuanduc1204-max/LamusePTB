@@ -1,5 +1,5 @@
-// Service worker: cho phép app mở được khi mất mạng. Đổi VERSION mỗi khi cập nhật code.
-const VERSION = 'lamuseptb-v1.8.0';
+﻿// Service worker: cho phÃ©p app má»Ÿ Ä‘Æ°á»£c khi máº¥t máº¡ng. Äá»•i VERSION má»—i khi cáº­p nháº­t code.
+const VERSION = 'lamuseptb-v1.9.0';
 const ASSETS = ['./', './index.html', './styles.css', './app.js', './cloud.js', './firebase-config.js', './manifest.webmanifest',
   './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 
@@ -12,7 +12,7 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
   const url = new URL(e.request.url);
-  // Thư viện Firebase (cố định theo phiên bản): lấy từ bộ nhớ trước
+  // ThÆ° viá»‡n Firebase (cá»‘ Ä‘á»‹nh theo phiÃªn báº£n): láº¥y tá»« bá»™ nhá»› trÆ°á»›c
   if (url.hostname === 'www.gstatic.com' && url.pathname.startsWith('/firebasejs/')) {
     e.respondWith(caches.match(e.request).then(r => r || fetch(e.request).then(res => {
       const copy = res.clone(); caches.open(VERSION).then(c => c.put(e.request, copy)); return res;
@@ -20,7 +20,7 @@ self.addEventListener('fetch', e => {
     return;
   }
   if (url.origin !== location.origin) return;
-  // File của app: luôn hỏi máy chủ bản mới nhất (bỏ qua bộ nhớ đệm của trình duyệt), mất mạng thì dùng bản đã lưu
+  // File cá»§a app: luÃ´n há»i mÃ¡y chá»§ báº£n má»›i nháº¥t (bá» qua bá»™ nhá»› Ä‘á»‡m cá»§a trÃ¬nh duyá»‡t), máº¥t máº¡ng thÃ¬ dÃ¹ng báº£n Ä‘Ã£ lÆ°u
   const req = e.request.mode === 'navigate'
     ? new Request(e.request.url, { cache: 'no-cache', credentials: 'same-origin' })
     : new Request(e.request, { cache: 'no-cache' });
