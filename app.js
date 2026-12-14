@@ -1,4 +1,4 @@
-﻿/* LamusePTB – app quản lý job Photobooth (PWA, chạy offline, không cần cài app khác)
+/* LamusePTB – app quản lý job Photobooth (PWA, chạy offline, không cần cài app khác)
  * Mã nguồn mở – MIT License
  */
 'use strict';
@@ -1362,7 +1362,7 @@ function accessCard() {
     </div>`).join('') || '<div class="small muted">Chưa có ai đăng ký.</div>'}
   </div>`;
 }
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.0.1';
 /* ============ Hướng dẫn sử dụng (cho nhân viên) ============ */
 function helpHtml() {
   const S = db.settings, setup = fmtH(S.setupHours ?? 1);

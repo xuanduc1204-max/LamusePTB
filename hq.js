@@ -475,8 +475,9 @@ const toks = s => norm(s).replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter(t => 
 function nameScore(a, b) {
   const A = new Set(toks(a)), B = new Set(toks(b));
   if (!A.size || !B.size) return 0;
-  let n = 0; A.forEach(t => { if (B.has(t)) n++; });
-  return n / Math.min(A.size, B.size);
+  let n = 0, long = 0; A.forEach(t => { if (B.has(t)) { n++; if (t.length > 2) long++; } });
+  // Chỉ trùng chữ ngắn (vd "hà", "my") thì chưa đủ chắc: giảm một nửa
+  return (long ? 1 : 0.5) * n / Math.min(A.size, B.size);
 }
 const shortMachine = n => { const s = norm(n); if (/hcm|ho chi minh|sai gon/.test(s)) return 'HCM'; const m = s.match(/(\d+)/); return m ? 'PTB ' + m[1] : (n || ''); };
 function hqBoothCandidates(ev) {
@@ -498,11 +499,21 @@ function hqBoothAutoMatch() {
   evs.forEach(ev => {
     const id = String(ev.id);
     const linked = hqRecs().find(r => String(r.boothId) === id);
-    if (linked) { if (num(linked.prints) !== ev.prints || num(linked.photos) !== ev.photos) { linked.prints = ev.prints; linked.photos = ev.photos; linked.machine = shortMachine(ev.devices?.[0]?.name) || linked.machine; n++; } return; }
+    if (linked) {
+      // BoothCMS xoá ảnh cũ sau một thời gian: giữ số ảnh và máy đã ghi, chỉ cập nhật khi có số mới
+      const ph = Math.max(num(linked.photos), num(ev.photos)), mc = shortMachine(ev.devices?.[0]?.name) || linked.machine || '';
+      if (num(linked.prints) !== ev.prints || num(linked.photos) !== ph || (linked.machine || '') !== mc) { Object.assign(linked, { prints: ev.prints, photos: ph, machine: mc }); n++; }
+      return;
+    }
     if (used.has(id) || /^test$/i.test(String(ev.name).trim())) return;
-    const C = hqBoothCandidates(ev);
+    const C = hqBoothCandidates(ev).filter(c => !(hqRec(c.j.key)?.boothReject || []).includes(id));
     const best = C[0], second = C[1];
-    if (best && best.s >= 0.65 && (!second || best.s - second.s >= 0.3) && !hqRec(best.j.key)?.boothId) { hqApplyBooth(best.j.key, ev); used.add(id); n++; }
+    if (!best || best.s < 0.65 || (second && best.s - second.s < 0.3) || hqRec(best.j.key)?.boothId) return;
+    // Job đó cũng phải "chọn" sự kiện này: không có sự kiện khác cùng đợt khớp ngang ngửa
+    const rival = evs.some(o => String(o.id) !== id && !used.has(String(o.id)) && !hqRecs().some(r => String(r.boothId) === String(o.id))
+      && hqBoothCandidates(o).some(c => c.j.key === best.j.key && c.s > best.s - 0.3));
+    if (rival) return;
+    hqApplyBooth(best.j.key, ev); used.add(id); n++;
   });
   if (n) save();
   return n;
@@ -664,7 +675,13 @@ Object.assign(ACTIONS, {
     hqRecs().forEach(r => { if (r.key === sel.value && r.boothId && String(r.boothId) !== String(ev.id)) { r.boothId = ''; } });
     hqApplyBooth(sel.value, ev); save(); rerender(); toast('Đã ghép – lượt in & máy đã ghi vào job');
   },
-  hqUnlinkBooth: d => { const r = hqRecs().find(x => String(x.boothId) === String(d.id)); if (r) { Object.assign(r, { boothId: '', boothName: '', prints: 0, photos: 0, machine: '' }); save(); rerender(); } },
+  hqUnlinkBooth: d => {
+    const id = String(d.id); const r = hqRecs().find(x => String(x.boothId) === id); if (!r) return;
+    // Nhớ cặp đã bỏ ghép để lần đồng bộ sau không tự ghép lại
+    Object.assign(r, { boothId: '', boothName: '', prints: 0, photos: 0, machine: '', boothReject: [...new Set([...(r.boothReject || []), id])] });
+    if (typeof setBooth === 'function' && String(boothOf(r.key) || '') === id) setBooth(r.key, '');
+    save(); rerender();
+  },
   hqAsk: d => hqAsk(d.q),
   hqChatClear: () => { if (!confirm('Xoá cuộc trò chuyện với trợ lý?')) return; hqChat = []; localStorage.removeItem(HQ_CHAT_KEY); rerender(); },
   hqDelProof: async (d, el) => { if (!confirm('Xoá ảnh này?')) return; await hqProofStore.del(d.id); el.closest('.ph').remove(); },
