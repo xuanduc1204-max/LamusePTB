@@ -354,7 +354,7 @@ async function syncSheet(force) {
   if (!force && url === sheet.url && Date.now() - sheet.at < 60000) return;
   sheet.loading = true;
   try {
-    const res = await fetch(url + (url.includes('?') ? '&' : '?') + 't=' + Date.now());
+    const res = await fetch(url + (url.includes('?') ? '&' : '?') + 't=' + Date.now() + (force ? '&fresh=1' : ''));
     const data = await res.json();
     if (!data.ok) throw new Error(data.error === 'unauthorized' ? 'Sai mã bí mật (key) trong link trang tính' : (data.error || 'Trang tính trả về lỗi'));
     Object.assign(sheet, { rows: data.rows || [], at: Date.now(), error: '', url });
@@ -1374,7 +1374,7 @@ function accessCard() {
     </div>`).join('') || '<div class="small muted">Chưa có ai đăng ký.</div>'}
   </div>`;
 }
-const APP_VERSION = '2.0.2';
+const APP_VERSION = '2.0.3';
 /* ============ Hướng dẫn sử dụng (cho nhân viên) ============ */
 function helpHtml() {
   const S = db.settings, setup = fmtH(S.setupHours ?? 1);
