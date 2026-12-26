@@ -314,15 +314,27 @@ function sheetEntries() {
   if (!sheetUrl()) return [];
   const key = sheet.at + '|' + db.staff.length;
   if (_seCache && _seKey === key) return _seCache;
-  _seCache = sheet.rows.map(r => {
-    const date = parseSheetDate(r.date); if (!date) return null;
+  // Trang tính ghi lịch theo thứ tự thời gian. Ô ngày gõ "3/1" (không có năm) bị Google tự hiểu là năm hiện tại,
+  // nên lịch sang năm mới rơi về năm cũ. Dòng nào lùi > 60 ngày so với các dòng phía trên thì cộng thêm năm.
+  let maxD = '';
+  const fixYear = d => {
+    let y = +d.slice(0, 4), out = d;
+    const back = (a, b) => (new Date(b) - new Date(a)) / 864e5;
+    while (maxD && back(out, maxD) > 60 && y < +maxD.slice(0, 4) + 1) { y++; out = y + d.slice(4); }
+    if (!maxD || out > maxD) maxD = out;
+    return out;
+  };
+  _seCache = [...sheet.rows].sort((a, b) => (a.row || 0) - (b.row || 0)).map(r => {
+    const raw = parseSheetDate(r.date); if (!raw) return null;
+    const date = fixYear(raw);
     const tm = parseVnTime(r.time);
     const dur = norm(r.duration); let hours = 0;
     if (/ngay/.test(dur)) hours = 8; else { const m = dur.match(/(\d+(?:[.,]\d+)?)/); if (m) hours = num(m[1]); }
     if (!hours && tm.start && tm.end) hours = hoursBetween(tm.start, tm.end);
     const names = String(r.staff || '').split(/[+,&\/]| và /i).map(s => s.trim()).filter(Boolean);
     return {
-      id: 'sh_' + nameKey(`${date}${r.customer}${r.location}${tm.start}`).slice(0, 90), row: r.row, date,
+      // id giữ theo ngày gốc trong trang tính để không mất phần xếp NV đã lưu
+      id: 'sh_' + nameKey(`${raw}${r.customer}${r.location}${tm.start}`).slice(0, 90), row: r.row, date, yearFixed: raw !== date,
       customer: String(r.customer || '').replace(/[\s-]+$/, ''), eventType: r.type || '', location: r.location || '',
       hours, shootTime: tm.start || '', shootEnd: tm.end || (tm.start && hours ? addHours(tm.start, hours) : ''),
       staffNames: names, staffIds: staffIdsFromNames(r.staff),
@@ -1362,7 +1374,7 @@ function accessCard() {
     </div>`).join('') || '<div class="small muted">Chưa có ai đăng ký.</div>'}
   </div>`;
 }
-const APP_VERSION = '2.0.1';
+const APP_VERSION = '2.0.2';
 /* ============ Hướng dẫn sử dụng (cho nhân viên) ============ */
 function helpHtml() {
   const S = db.settings, setup = fmtH(S.setupHours ?? 1);
